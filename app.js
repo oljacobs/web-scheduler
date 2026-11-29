@@ -1795,9 +1795,10 @@ function renderTimelineCard(date) {
           <span class="pill pill-highlight">${alerts.filter((item) => item.level === "warning").length} watch items</span>
         </div>
       </div>
-      ${renderMandatoryDailyPanel(date)}
       ${dayBoardHtml(date, unitsMarkup)}
       ${specialMarkup ? `<section class="special-assignment-section"><h3>Special assignments</h3><p class="helper-text">These are Scheduler-only details. They block double-booking but do not affect apparatus readiness.</p><div class="timeline-grid">${specialMarkup}</div></section>` : ""}
+      ${/* Below the board (2026-11-29) so the day's staffing is the first thing on screen. */ ""}
+      ${renderMandatoryDailyPanel(date)}
     </article>
   `;
 }

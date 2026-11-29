@@ -3370,7 +3370,12 @@ textarea:disabled {
 .bench .off-board h4 { margin-bottom: 2px; }
 .bench .helper-text { margin-bottom: 4px; }
 
-.unit-clear { white-space: nowrap; }
+/* Clear empties a whole unit: the usual secondary button with a thin red
+   border so it is not mistaken for its neighbours. */
+.button.unit-clear {
+  white-space: nowrap;
+  border: 1px solid #ff6f7d;
+}
 
 /* Draggable names: a grip glyph and a grab cursor on a real pointer. */
 [data-drag-seat],
