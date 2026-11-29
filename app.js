@@ -1881,6 +1881,39 @@ function unitServiceControlHtml(unit, date) {
   return `<button class="button button-secondary button-small" data-deactivate-unit="${unit.id}" data-deactivate-date="${date}">Out of service</button>`;
 }
 
+// "Clear": everyone working this unit today goes to the Bench in one step, so
+// a crew can be rebuilt by dragging. Members off this tour (PTO etc.) stay
+// where they are -- they are accounted for, not waiting for a seat.
+function unitClearControlHtml(unit, date) {
+  if (state.currentRole !== "supervisor" || state.currentView !== "day") return "";
+  const working = getAssignments(date, unit.id).filter((p) => p && !isAbsent(p));
+  if (!working.length) return "";
+  return `<button type="button" class="button button-secondary button-small unit-clear" data-clear-unit="${escapeHtml(unit.id)}"
+    data-clear-date="${date}" title="Move everyone on ${escapeHtml(unit.name)} to the Bench">Clear</button>`;
+}
+
+// Members cleared off a unit stay on the Bench for this date even when they are
+// not on the platoon on duty (overtime, a trade), until they are seated again.
+// Kept in memory only: after a reload an off-platoon member who was never
+// re-seated is no longer listed, the same as removing them one seat at a time.
+const BENCH_HOLD = new Map();
+
+function clearUnitToBench(date, unitId) {
+  const unit = unitById(unitId);
+  if (!unit) return [];
+  const rows = getAssignments(date, unitId);
+  const moved = rows.filter((p) => p && !isAbsent(p));
+  if (!moved.length) return [];
+  if (!state.assignments[date]) state.assignments[date] = {};
+  state.assignments[date][unitId] = markManual(rows.filter((p) => p && isAbsent(p)));
+  if (!BENCH_HOLD.has(date)) BENCH_HOLD.set(date, new Set());
+  const ids = [...new Set(moved.map((p) => p.id))];
+  ids.forEach((id) => BENCH_HOLD.get(date).add(id));
+  const names = ids.map((id) => employeeById(id)?.name || moved.find((p) => p.id === id)?.name || id);
+  addAudit(`${unit.name} cleared to the Bench on ${formatDate(date)}: ${names.join(", ")}.`, currentUserName());
+  return names;
+}
+
 function canManageStudentRiders() {
   const current = employeeById(state.currentUserId);
   return !!current && personCapabilities(current).includes("mof");
@@ -2222,6 +2255,7 @@ function renderUnitCard(unit, date, activeShift) {
           <span class="badge ${cls}" title="${lbl}">${isActive ? `${people.length}/${unit.minStaff || 0}` : lbl}</span>
           ${unitServiceControlHtml(unit, date)}
           ${studentRiderControlHtml(unit, date)}
+          ${unitClearControlHtml(unit, date)}
         </div>
       </div>
       <div class="seat-list">${rows || `<div class="empty-state">No assignment on this date.</div>`}
@@ -2290,6 +2324,7 @@ function renderUnitCard(unit, date, activeShift) {
           <span class="badge ${statusClass}" title="${statusLabel}: ${requiredFilled} of ${requiredCount} required seats covered">${isActive ? `${requiredFilled}/${requiredCount} required` : statusLabel}</span>
           ${unitServiceControlHtml(unit, date)}
           ${studentRiderControlHtml(unit, date)}
+          ${unitClearControlHtml(unit, date)}
         </div>
       </div>
       <div class="seat-list">
@@ -3466,6 +3501,26 @@ function attachUnitMoveEvents() {
       if (!removeAssignmentBlock({ date, unitId, employeeId, startMinute: removeStart })) return;
       render();
       persistAppState("Assignment removed");
+    });
+  });
+
+  [...document.querySelectorAll("[data-clear-unit]")].forEach((button) => {
+    button.addEventListener("click", () => {
+      const date = button.dataset.clearDate;
+      const unitId = button.dataset.clearUnit;
+      const before = JSON.parse(JSON.stringify(state.assignments[date] || {}));
+      const names = clearUnitToBench(date, unitId);
+      if (!names.length) return;
+      cancelBoardMove();
+      render();
+      persistAppState("Unit cleared to Bench");
+      const label = unitLabel(unitId);
+      showUndoToast(`${label} cleared: ${names.length} ${names.length === 1 ? "member" : "members"} on the Bench.`, () => {
+        state.assignments[date] = before;
+        addAudit(`Undid: ${label} cleared to the Bench (${formatDate(date)}).`, currentUserName());
+        render();
+        persistAppState("Clear undone");
+      });
     });
   });
 
@@ -7856,7 +7911,7 @@ function offRowHtml(person, unit, date, isSupervisor, showUnit) {
   const from = showUnit ? ` · from ${escapeHtml(unit.name)}` : "";
   return `<div class="off-row">
         <span class="off-chip">${escapeHtml(person._off)}</span>
-        <span class="off-who"><strong>${escapeHtml(person.name)}</strong>
+        <span class="off-who" title="${escapeHtml(person.name)} — ${escapeHtml(absenceLabel(person._off))}"><strong>${escapeHtml(person.name)}</strong>
           <small>${escapeHtml(absenceLabel(person._off))} · ${span}${note}${from}</small></span>
         ${isSupervisor && !person._derivedLightDuty ? `<button class="button button-secondary button-small"
           data-remove-assignment="${person.id}" data-remove-date="${date}"
@@ -7911,7 +7966,8 @@ function displacedForDate(date) {
     if (seated.has(id)) return;              // also seated on a shown unit: not lost
     entries.push({ kind: "stranded", person, unit, employee: employeeById(id) });
   });
-  if (boardHasCrew) {
+  const held = BENCH_HOLD.get(date) || new Set();
+  if (boardHasCrew || held.size) {
     const onDuty = getShiftForDate(date);
     activeEmployees()
       .filter((e) => e.shift === onDuty && !onLightDuty(e, date))
@@ -7919,6 +7975,12 @@ function displacedForDate(date) {
         if (seated.has(employee.id) || stranded.has(employee.id)) return;
         entries.push({ kind: "unassigned", person: { ...employee }, unit: null, employee });
       });
+    held.forEach((id) => {
+      const employee = employeeById(id);
+      if (!employee || seated.has(id) || stranded.has(id)) return;
+      if (entries.some((e) => e.person.id === id)) return;
+      entries.push({ kind: "unassigned", person: { ...employee }, unit: null, employee });
+    });
   }
   return entries.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "stranded" ? -1 : 1)
     || (a.person.name || "").localeCompare(b.person.name || ""));
@@ -7941,21 +8003,23 @@ function displacedBoardHtml(date) {
   const rowHtml = ({ kind, person, unit }) => `
       <div class="displaced-row ${kind === "stranded" ? "is-stranded" : ""}">
         <span class="displaced-chip">${kind === "stranded" ? "Displaced" : "Unassigned"}</span>
-        <span class="displaced-who"${isSupervisor ? ` draggable="true" data-drag-bench="${escapeHtml(person.id)}" data-date="${date}" data-from-unit="${unit ? escapeHtml(unit.id) : ""}" title="Drag onto an open seat"` : ""}><strong>${escapeHtml(person.name || person.id)}</strong>
-          <small>${escapeHtml([person.title, kind === "stranded" ? `from ${displacedReason(unit)}` : "no seat on an in-service unit"].filter(Boolean).join(" · "))}</small></span>
+        <span class="displaced-who"${isSupervisor ? ` draggable="true" data-drag-bench="${escapeHtml(person.id)}" data-date="${date}" data-from-unit="${unit ? escapeHtml(unit.id) : ""}" title="Drag onto an open seat"` : ""}><strong title="${escapeHtml(person.name || person.id)}">${escapeHtml(person.name || person.id)}</strong>
+          <small>${escapeHtml([person.title, kind === "stranded" ? `from ${displacedReason(unit)}` : ""].filter(Boolean).join(" · "))}</small></span>
         ${isSupervisor ? `<button type="button" class="button button-secondary button-small bench-move" data-bench-move="${escapeHtml(person.id)}"
               data-date="${date}" data-from-unit="${unit ? escapeHtml(unit.id) : ""}">Move</button>` : ""}
         ${isSupervisor ? `<select class="displaced-move" data-displaced-move="${escapeHtml(person.id)}"
               data-date="${date}" data-from-unit="${unit ? escapeHtml(unit.id) : ""}"
-              aria-label="Move ${escapeHtml(person.name || person.id)} to an in-service unit">
-            <option value="">Any seat on…</option>${options}</select>` : ""}
+              aria-label="Move ${escapeHtml(person.name || person.id)} to an in-service unit" title="Place on a unit">
+            <option value="">Place…</option>${options}</select>` : ""}
       </div>`;
   const stranded = entries.filter((e) => e.kind === "stranded");
   const unassigned = entries.filter((e) => e.kind !== "stranded");
   // Stranded members always show. A long unassigned list folds away so it never
   // pushes the board off the screen; it opens by itself when it is short.
+  // The list stays open: it lives in the Bench beside the board, where the names
+  // are there to be dragged, and the rows are one line each.
   const unassignedHtml = !unassigned.length ? "" : unassigned.length > 6
-    ? `<details class="displaced-more"><summary>${unassigned.length} unassigned on-duty members</summary>${unassigned.map(rowHtml).join("")}</details>`
+    ? `<details class="displaced-more" open><summary>${unassigned.length} unassigned on-duty members</summary>${unassigned.map(rowHtml).join("")}</details>`
     : unassigned.map(rowHtml).join("");
   return `<section class="displaced-board" aria-label="Displaced and unassigned members">
       <h4>Displaced / unassigned (${entries.length})</h4>
