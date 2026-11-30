@@ -4993,7 +4993,7 @@ function renderCoveragePanel() {
               posted.length ? ` • ${posted.length} signed up` : ""}</p>
           </div>
           <div class="unit-card-actions">
-            ${post?.status === "awarded"
+            ${post?.status === "awarded" && awardIsHeld(post)
                 ? (post.forced
                     ? '<span class="badge badge-warning">Forced</span>'
                     : '<span class="badge badge-success">Awarded</span>')
@@ -5614,7 +5614,8 @@ function renderEmployeeUpcoming() {
   const me = state.currentUserId;
   const shifts = upcomingShiftsFor(me, 4, 90);
   const awarded = (state.overtimePosts || [])
-    .filter((p) => p.status === "awarded" && p.approvedEmployeeId === me && p.date >= todayIso())
+    .filter((p) => p.status === "awarded" && p.approvedEmployeeId === me && p.date >= todayIso()
+      && awardIsHeld(p))
     .sort((a, b) => a.date.localeCompare(b.date));
   const pending = (state.overtimePosts || [])
     .filter((p) => p.status !== "awarded" && (p.applicants || []).includes(me) && p.date >= todayIso())
@@ -6161,7 +6162,7 @@ function coverageGaps(startDate, days) {
         // Already awarded = filled. Without this the row lingers with an
         // "Awarded" badge, which is exactly the clutter the list should shed.
         const existingPost = overtimePostForGap(unit.id, date, seat.pos.role);
-        if (existingPost && existingPost.status === "awarded") return;
+        if (existingPost && existingPost.status === "awarded" && awardIsHeld(existingPost)) return;
         gaps.push({
           key: gapKey(unit.id, date, seat.pos.role),
           unitId: unit.id, unitName: unit.name, date,
@@ -6179,6 +6180,39 @@ function coverageGaps(startDate, days) {
     });
   }
   return gaps;
+}
+
+// An award only stands while the awarded member is still on that unit that day.
+// Taking them off the schedule used to leave the post "awarded": the member kept
+// an "Overtime awarded" banner and the coverage list hid the reopened seat, so
+// nobody could be sent out for it. A date whose schedule isn't loaded is left
+// alone rather than guessed at.
+function awardIsHeld(post) {
+  if (!post || post.status !== "awarded" || !post.approvedEmployeeId) return true;
+  if (!state.assignments?.[post.date]) return true;
+  return getAssignments(post.date, post.unitId)
+    .some((p) => p.id === post.approvedEmployeeId && !isAbsent(p));
+}
+
+// Reopen awards whose member is no longer on the schedule. Runs before an
+// officer's save so the server (and the email sign-up links) see the seat open.
+function reconcileAwardedPosts() {
+  const today = todayIso();
+  let released = 0;
+  (state.overtimePosts || []).forEach((post) => {
+    if (post.status !== "awarded" || !post.date || post.date < today || awardIsHeld(post)) return;
+    const removedId = post.approvedEmployeeId;
+    post.status = post.notifiedAt ? "open" : "requested";
+    post.approvedEmployeeId = null;
+    post.forced = false;
+    post.applicants = (post.applicants || []).filter((id) => id !== removedId);
+    const unitName = unitById(post.unitId)?.name || post.unitId;
+    addAudit(`Overtime award released — ${employeeById(removedId)?.name || removedId} is no longer on ` +
+             `${unitName} ${formatDate(post.date)}; the ${post.role || "open"} seat is open again.`,
+             currentUserName());
+    released += 1;
+  });
+  return released;
 }
 
 function overtimePostForGap(unitId, date, role) {
@@ -8963,6 +8997,7 @@ async function catchUpWithServer() {
 }
 
 async function persistAppState(reason) {
+  if (state.currentRole === "supervisor") reconcileAwardedPosts();
   // Browser storage is a recovery copy, not a substitute for Railway. Retain
   // it so a real conflict is reviewable without silently reposting it over
   // another officer's accepted work.
