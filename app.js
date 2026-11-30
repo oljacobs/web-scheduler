@@ -6044,7 +6044,7 @@ function forceInToGap(gapKeyStr, gaps) {
     { ...first.employee, _type: "overtime", _pay: "MOT" },
   ]);
 
-  queueNotification({
+  queueOvertimeNotice({
     recipientId: first.employee.id,
     channel: "email",
     subject: `MANDATORY overtime — ${gap.unitName} ${formatDate(gap.date)}`,
@@ -6234,7 +6234,7 @@ function notifyGap(gapKeyStr, gaps) {
 
   const recipients = eligibleForGap(gap);
   recipients.forEach((emp) => {
-    queueNotification({
+    queueOvertimeNotice({
       recipientId: emp.id,
       channel: "email",
       subject: `Overtime available — ${gap.unitName} ${formatDate(gap.date)}`,
@@ -6279,7 +6279,7 @@ function notifyGapSilently(gap) {
   post.status = "open";
   post.notifiedAt = new Date().toISOString();
   eligibleForGap(gap).forEach((emp) => {
-    queueNotification({
+    queueOvertimeNotice({
       recipientId: emp.id,
       channel: "email",
       subject: `Overtime available — ${gap.unitName} ${formatDate(gap.date)}`,
@@ -6350,7 +6350,7 @@ function awardOvertime(postId, employeeId) {
   ]);
 
   const unitName = unitById(post.unitId)?.name || post.unitId;
-  queueNotification({
+  queueOvertimeNotice({
     recipientId: employeeId,
     channel: "email",
     subject: `Overtime awarded — ${unitName} ${formatDate(post.date)}`,
@@ -6360,7 +6360,7 @@ function awardOvertime(postId, employeeId) {
     relatedId: post.id,
   });
   (post.applicants || []).filter((id) => id !== employeeId).forEach((id) => {
-    queueNotification({
+    queueOvertimeNotice({
       recipientId: id,
       channel: "email",
       subject: `Overtime filled — ${unitName} ${formatDate(post.date)}`,
@@ -6383,7 +6383,7 @@ function declineApplicant(postId, employeeId) {
   const employee = employeeById(employeeId);
   if (!post || !employee) return;
   post.applicants = (post.applicants || []).filter((id) => id !== employeeId);
-  queueNotification({
+  queueOvertimeNotice({
     recipientId: employeeId,
     channel: "email",
     subject: `Overtime application — ${formatDate(post.date)}`,
@@ -8430,13 +8430,24 @@ function queueNotification({ recipientId = null, channel = "email", subject = ""
     relatedId,
     createdBy: currentUserName(),
     time: formatDateTime(new Date()),
-    title: channel === "sms" ? "SMS" : channel === "in_app" ? "In-app" : "Email",
+    title: channel === "sms" ? "SMS" : channel === "in_app" ? "In-app" : channel === "teams" ? "Teams" : "Email",
   };
   state.notifications.push(entry);
   if (state.notifications.length > HISTORY_KEEP * 2) {
     state.notifications = state.notifications.slice(-HISTORY_KEEP);
   }
   return entry;
+}
+
+// Overtime notices go to email AND Teams. Same recipient, same text: email is
+// the member's copy, the Teams chat message is what they see first on the phone,
+// and both are kept in the d7fr.org tenant. The server decides whether each can
+// be delivered (kill switch, allowlist, TEAMS_WORKFLOW_URL), so a Teams copy with
+// nowhere to go is marked skipped there, never lost here.
+function queueOvertimeNotice(fields) {
+  const email = queueNotification({ ...fields, channel: "email" });
+  queueNotification({ ...fields, channel: "teams" });
+  return email;
 }
 
 // Legacy broadcast helper — no single addressee. Kept so existing call sites
