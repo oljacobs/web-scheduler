@@ -1227,7 +1227,7 @@ function renderSummary() {
       <span class="summary-item"><strong>${visibleUnitList.length}</strong> units <small>(${offUnits} hidden / reserve)</small></span>
       <span class="summary-item"><strong>${activeEmployees().length}</strong> employees</span>
       <span class="summary-item${uncovered ? " summary-danger" : ""}"><strong>${uncovered}</strong> coverage risk${uncovered === 1 ? "" : "s"}</span>
-      <span class="summary-item">${state.scheduleStatus === "published" ? "Published" : "Draft"}</span>
+      <span class="summary-item">${state.scheduleStatus === "published" ? "Saved" : "Draft"}</span>
     </div>
   `;
 }
@@ -4854,11 +4854,11 @@ function defaultCertsForTitle(title) {
 
 async function handlePublish() {
   if (state.currentRole !== "supervisor") {
-    showToast("Supervisor sign-in required to publish schedules.", "error");
+    showToast("Supervisor sign-in required to save schedules.", "error");
     return;
   }
-  // Publishing notifies the department, so surface the gaps first. Publish time
-  // is the last cheap moment to catch an unfilled seat.
+  // Publishing emails no one: it only marks the dates final. Surface the gaps
+  // first, since publish time is the last cheap moment to catch an unfilled seat.
   const range = getDateRange();
   const openSeats = range.flatMap((d) => getStaffingAlerts(d)).filter((a) => a.level === "danger").length;
   const label = range.length > 1
@@ -4867,21 +4867,21 @@ async function handlePublish() {
   const warning = openSeats > 0
     ? `\n\nWARNING: ${openSeats} required seat${openSeats === 1 ? " is" : "s are"} still unfilled.`
     : "\n\nAll required seats are filled.";
-  if (!window.confirm(`Publish the ${state.currentView} schedule for ${label}?${warning}\n\nThis notifies the department.`)) {
+  if (!window.confirm(`Save the ${state.currentView} schedule for ${label} to the server?${warning}\n\nNo one is emailed.`)) {
     return;
   }
   state.scheduleStatus = "published";
   dom["schedule-status"].value = "published";
-  addAudit(`Published ${state.currentView} schedule anchored on ${formatDate(state.currentDate)} (${openSeats} unfilled required seats).`, currentUserName());
-  createNotification(`Schedule published for ${formatDate(state.currentDate)}.`, "email", currentUserName());
+  addAudit(`Saved ${state.currentView} schedule anchored on ${formatDate(state.currentDate)} (${openSeats} unfilled required seats).`, currentUserName());
   render();
-  await persistAppState("Schedule published");
+  await persistAppState("Schedule saved");
   if (state.persistence.backend !== "api") {
     showToast("Schedule history was not captured because the schedule did not save to the server.", "error");
     return;
   }
   try {
     await capturePublishedSnapshots(range);
+    showToast("Schedule saved to server.", "success");
   } catch (error) {
     console.error("Published snapshot capture failed", error);
     showToast(error.message || "Schedule history capture failed. Please notify an officer.", "error");
@@ -9453,7 +9453,7 @@ function renderPrintSheet() {
       <h1>D7FR Shift Schedule</h1>
       <p>${dates.map((d) => `${formatDate(d)} (${getShiftForDate(d) || "—"} shift)`).join("  ·  ")}</p>
       <p class="print-meta">Printed ${formatDateTime(new Date())}${
-        state.scheduleStatus === "draft" ? " — DRAFT, not published" : ""}</p>
+        state.scheduleStatus === "draft" ? " — DRAFT, not saved" : ""}</p>
     </div>
     <div class="print-legend" aria-label="Group key">
       ${PRINT_CATEGORY_ORDER.map((c) => `<span class="print-key print-cat-${c}">${PRINT_CATEGORY_LABELS[c]}</span>`).join("")}
