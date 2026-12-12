@@ -196,7 +196,7 @@ function cacheDom() {
     "schedule-container", "schedule-title", "schedule-subtitle", "save-indicator",
     // Trade board
     "trade-board", "trade-post-shift", "trade-post-notes", "trade-direct-partner", "trade-post-btn", "trade-balance",
-    "unit-toggle-list", "notification-center",
+    "unit-toggle-list", "notification-center", "notification-heading",
     "approval-queue", "audit-log", "print-btn", "notify-btn",
     "print-options", "print-sheet",
     // Employee import
@@ -3174,14 +3174,20 @@ function isSchedulerNotification(notification) {
 }
 
 function renderNotifications() {
-  const visible = state.notifications.filter(isSchedulerNotification);
+  const officer = state.currentRole === "supervisor";
+  dom["notification-heading"].textContent = officer ? "Notice outbox" : "My notices";
+  const visible = state.notifications.filter((n) => isSchedulerNotification(n)
+    && (officer || (state.currentUserId && n.recipientId === state.currentUserId)));
   dom["notification-center"].innerHTML = visible.length
     ? visible
         .slice()
         .reverse()
         .map((notification) => {
           const channel = String(notification.channel || "email").toUpperCase();
-          const meta = [channel, notification.createdBy, notificationTime(notification)]
+          const recipient = notification.recipientId === state.currentUserId
+            ? "you" : (employeeById(notification.recipientId)?.name || "Unknown recipient");
+          const meta = [`To ${recipient}`, notification.createdBy && `from ${notification.createdBy}`,
+            channel, notificationTime(notification)]
             .filter(Boolean)
             .join(" • ");
           return `
