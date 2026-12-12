@@ -1296,7 +1296,8 @@ function renderAlerts() {
 function renderSchedule() {
   const range = getDateRange();
   const viewLabels = { day: "Daily Schedule", week: "Weekly Schedule",
-    month: "Monthly Schedule", worksheet: "Daily Worksheet", admin: "Admin & Light Duty" };
+    month: "Monthly Schedule", worksheet: "Daily Worksheet", admin: "Admin & Light Duty",
+    calendar: "Events & Trades" };
   dom["schedule-title"].textContent = viewLabels[state.currentView] || "Schedule View";
   dom["schedule-subtitle"].textContent = `${formatDate(range[0])}${range.length > 1 ? ` through ${formatDate(range[range.length - 1])}` : ""}`;
 
@@ -1309,7 +1310,9 @@ function renderSchedule() {
     return;
   }
 
-  if (state.currentView === "admin") {
+  if (state.currentView === "calendar") {
+    dom["schedule-container"].innerHTML = renderEventsCalendar(range);
+  } else if (state.currentView === "admin") {
     dom["schedule-container"].innerHTML = renderAdminSchedule(range);
   } else if (state.currentView === "day") {
     dom["schedule-container"].innerHTML = renderTimelineCard(range[0]);
@@ -1330,6 +1333,7 @@ function renderSchedule() {
   attachMandatoryDailyEvents(dom["schedule-container"]);
   attachCalendarNavEvents();
   attachMonthModeEvents(dom["schedule-container"]);
+  attachCalendarRetryEvents(dom["schedule-container"]);
   attachWorksheetEvents(dom["schedule-container"]);
   attachUnitServiceEvents(dom["schedule-container"]);
   if (BOARD_MOVE.source && BOARD_MOVE.mode === "tap") {
@@ -2108,6 +2112,135 @@ function attachMonthModeEvents(root) {
     button.addEventListener("click", () => {
       MONTH_UI.names = button.dataset.monthMode === "names";
       try { localStorage.setItem(MONTH_UI_KEY, MONTH_UI.names ? "1" : "0"); } catch (e) { /* not remembered */ }
+      render();
+    });
+  });
+}
+
+// ─── Events & Trades calendar (2026-12-12) ────────────────────────────────────
+// A month grid fed by GET /api/scheduler/calendar/: department events synced
+// from the events@d7fr.org mailbox, approved trades (pending ones too, for
+// officers -- the server decides), and how many members offered availability
+// each day. Read-only; tapping a date opens that day on the board.
+const CALENDAR_DATA = { key: "", status: "idle", data: null, loadedAt: 0 };
+const CALENDAR_STALE_MS = 5 * 60 * 1000;   // events sync every 15 min server-side
+
+function calendarApiUrl(start, end) {
+  return `${window.APP_CONFIG.schedulerApiUrl.replace(/\/$/, "")}/api/scheduler/calendar/?start=${start}&end=${end}`;
+}
+
+// A stale refresh keeps showing the old month until the new one arrives.
+async function loadCalendarMonth(start, end, keepShowing = false) {
+  const key = `${start}|${end}`;
+  if (keepShowing) CALENDAR_DATA.loadedAt = Date.now();
+  else Object.assign(CALENDAR_DATA, { key, status: "loading", data: null });
+  try {
+    const response = await fetch(calendarApiUrl(start, end), { headers: await schedulerApiHeaders() });
+    if (!response.ok) throw new Error(`Calendar load failed with status ${response.status}`);
+    const data = await response.json();
+    if (CALENDAR_DATA.key !== key) return;
+    Object.assign(CALENDAR_DATA, { status: "ready", data, loadedAt: Date.now() });
+  } catch (error) {
+    console.warn(error);
+    if (CALENDAR_DATA.key === key) CALENDAR_DATA.status = "error";
+  }
+  if (state.currentView === "calendar") render();
+}
+
+const AVAILABILITY_LABELS = { general: "Callback", tifmas: "TIFMAS", emtf: "EMTF", rescue: "Rescue" };
+
+function availabilityLabel(key) {
+  const [team, purpose] = String(key).split(":");
+  const name = AVAILABILITY_LABELS[team] || team;
+  return purpose === "backfill" ? `${name} OT` : name;
+}
+
+function calendarEventTime(event) {
+  if (event.allDay) return "All day";
+  const match = /T(\d{2}):(\d{2})/.exec(event.start || "");
+  return match ? `${match[1]}${match[2]}` : "";
+}
+
+// Groups the API payload by Central date. Multi-day events land on each day.
+function calendarItemsByDate(data, dates) {
+  const byDate = new Map(dates.map((date) => [date, { events: [], trades: [], availability: [] }]));
+  (data?.events || []).forEach((event) => {
+    dates.forEach((date) => {
+      if (date >= event.startDate && date <= event.endDate) byDate.get(date).events.push(event);
+    });
+  });
+  (data?.trades || []).forEach((trade) => byDate.get(trade.date)?.trades.push(trade));
+  Object.entries(data?.availability || {}).forEach(([date, counts]) => {
+    const day = byDate.get(date);
+    if (day) day.availability = Object.entries(counts).map(([key, count]) => ({ key, label: availabilityLabel(key), count }));
+  });
+  return byDate;
+}
+
+function renderEventsCalendar(dates) {
+  if (!usesSchedulerApi()) {
+    return `<p class="empty-state">The calendar needs the scheduler server.</p>`;
+  }
+  const start = dates[0];
+  const end = dates[dates.length - 1];
+  const key = `${start}|${end}`;
+  const stale = CALENDAR_DATA.status === "ready" && Date.now() - CALENDAR_DATA.loadedAt > CALENDAR_STALE_MS;
+  if (CALENDAR_DATA.key !== key || CALENDAR_DATA.status === "idle" || stale) {
+    if (!stale) Object.assign(CALENDAR_DATA, { key, status: "loading", data: null });
+    loadCalendarMonth(start, end, stale);
+  }
+  if (CALENDAR_DATA.status === "loading" || CALENDAR_DATA.key !== key) {
+    return `<p class="helper-text" role="status">Loading calendar…</p>`;
+  }
+  if (CALENDAR_DATA.status === "error") {
+    return `<p class="empty-state">Couldn't load the calendar. <button type="button" class="button button-secondary" data-calendar-retry>Try again</button></p>`;
+  }
+
+  const today = todayIso();
+  const byDate = calendarItemsByDate(CALENDAR_DATA.data, dates);
+  const lead = new Date(`${start}T12:00:00`).getDay();
+  const blanks = Array.from({ length: lead }, () => `<div class="ec-day is-blank" aria-hidden="true"></div>`).join("");
+  const cells = dates.map((date) => {
+    const day = byDate.get(date);
+    const shift = getShiftForDate(date);
+    const events = day.events.map((event) => `
+      <li class="ec-event"${event.location ? ` title="${escapeHtml(event.location)}"` : ""}>
+        <span class="ec-time">${escapeHtml(calendarEventTime(event))}</span>
+        ${event.link ? `<a href="${escapeHtml(event.link)}" target="_blank" rel="noopener">${escapeHtml(event.subject)}</a>` : escapeHtml(event.subject)}
+      </li>`).join("");
+    const trades = day.trades.map((trade) => {
+      const pending = trade.status !== "approved";
+      const who = trade.coveredBy ? `${lastName(trade.coveredBy)} for ${lastName(trade.requester)}` : `${lastName(trade.requester)} · open`;
+      return `<li class="ec-trade${pending ? " is-pending" : ""}">
+        <span class="badge ${pending ? "badge-warning" : "badge-soft"}">${pending ? "Pending" : "Trade"}</span>
+        ${escapeHtml(who)}${trade.unit ? ` · ${escapeHtml(trade.unit)}` : ""}</li>`;
+    }).join("");
+    const avail = day.availability.map((a) =>
+      `<span class="ec-avail" title="${a.count} available">${escapeHtml(a.label)} ${a.count}</span>`).join("");
+    const classes = `ec-day${date === today ? " is-today" : ""}${date === state.currentDate ? " is-selected" : ""}`;
+    return `<div class="${classes}">
+        <div class="ec-day-head">
+          <button type="button" data-nav-date="${date}" aria-label="Open ${formatDate(date)}">${Number(date.slice(8))}</button>
+          <span class="shift-chip shift-${escapeHtml(String(shift).toLowerCase())}">${shift === "off" ? "·" : escapeHtml(shift)}</span>
+        </div>
+        ${events ? `<ul class="ec-list">${events}</ul>` : ""}
+        ${trades ? `<ul class="ec-list">${trades}</ul>` : ""}
+        ${avail ? `<div class="ec-avails">${avail}</div>` : ""}
+      </div>`;
+  }).join("");
+  const dow = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => `<div class="ec-dow">${d}</div>`).join("");
+  const pendingNote = CALENDAR_DATA.data?.pendingTradesShown ? " · pending trades shown to officers only" : "";
+  return `
+    <div class="events-calendar">
+      <div class="ec-grid">${dow}${blanks}${cells}</div>
+      <p class="helper-text">Events from events@d7fr.org${pendingNote} · tap a date to open that day</p>
+    </div>`;
+}
+
+function attachCalendarRetryEvents(root) {
+  root?.querySelectorAll("[data-calendar-retry]").forEach((button) => {
+    button.addEventListener("click", () => {
+      CALENDAR_DATA.status = "idle";
       render();
     });
   });
@@ -6981,7 +7114,7 @@ function showToast(message, type = "success") {
 // ─── Date / Schedule Helpers ──────────────────────────────────────────────────
 
 function shiftDate(direction) {
-  if (state.currentView === "month") {
+  if (state.currentView === "month" || state.currentView === "calendar") {
     // Whole months, so the arrows never skip or repeat one.
     const [year, month] = state.currentDate.split("-").map(Number);
     const next = new Date(year, month - 1 + direction, 1);
