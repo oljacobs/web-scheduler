@@ -2720,6 +2720,17 @@ textarea:disabled {
   margin-bottom: 8px;
 }
 
+/* Trades drawer: "Ask a coworker" and "Post to the trade board" are separate forms. */
+.trade-form-title {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--panel-border);
+}
+
+.trade-form-title + .helper-text {
+  margin: 4px 0 8px;
+}
+
 .personal-row {
   display: flex;
   justify-content: space-between;
