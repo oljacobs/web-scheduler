@@ -189,6 +189,11 @@ must approve or deny after acceptance. The requester can withdraw while it is pe
 member as paid, settles the reciprocal debt server-side, writes audit rows, and queues stage
 notifications. Direct rows are server-owned and ignored by legacy whole-state save/delete logic.
 The open-board path remains unchanged for people who have not found a partner.
+P1 — trade requests are not gated by qualifications or seat fit (2026-12-12): any active member
+not already scheduled that date can be named as a direct-trade partner or accept an open post.
+`canAcceptTrade()` no longer calls `tradeCrewIsLegal()`; that check now only warns the approving
+officer ("Waiting on you" row and a confirm on open-board approval). The officer decides. The
+Django direct-trade endpoints never checked qualifications, so no backend change was needed.
 P1 — student riders: the Day roster shows a compact “Student rider” unit flag. Qualified medical
 officers can use the optional Students toggle to add, edit, or remove one EMT or Paramedic student
 per apparatus per date; every rider is a fixed 12-hour shift and becomes read-only when the shift

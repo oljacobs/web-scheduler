@@ -5138,11 +5138,11 @@ function postableShiftsFor(employeeId, horizonDays) {
   return out;
 }
 
-// THE eligibility rule. Not "does this person fit the poster's seat" — that is
-// too strict, because supervisors legitimately shuffle a crew around to make a
-// trade work. Instead: swap the accepter in for the poster and ask whether every
-// REQUIRED seat still fills. The greedy seat-filler rearranges exactly the way a
-// supervisor would, so reshuffling is permitted for free.
+// Seat check for the APPROVER, never a gate on requesting or accepting. Swap the
+// accepter in for the poster and ask whether every REQUIRED seat still fills.
+// The greedy seat-filler rearranges exactly the way a supervisor would, so
+// reshuffling is permitted for free. A false result is shown to the officer as
+// a warning; the officer decides whether to approve anyway.
 function tradeCrewIsLegal(trade, accepter) {
   const unit = unitById(trade.unitId);
   const positions = positionsForUnit(unit);
@@ -5157,6 +5157,11 @@ function tradeCrewIsLegal(trade, accepter) {
   return seats.filter((st) => seatIsRequired(st.pos)).every((st) => st.covered);
 }
 
+// Who may request / accept a trade. Qualifications and seat fit are deliberately
+// NOT checked here: any active member may ask, and the officer approving the
+// trade sees a seat warning (tradeCrewIsLegal) and makes the call. The only
+// blocks are ones that make the trade impossible: it is your own, it is not
+// open, it was sent to someone else, or you are already working that date.
 function canAcceptTrade(trade, employeeId) {
   const emp = employeeById(employeeId);
   if (!emp || emp.status === "archived") return false;
@@ -5164,7 +5169,7 @@ function canAcceptTrade(trade, employeeId) {
   if (trade.employeeId === employeeId) return false;            // not your own
   if (trade.type === "direct" && trade.partnerId !== employeeId) return false;
   if (assignedEmployeeIdsForDate(trade.date).has(employeeId)) return false;
-  return tradeCrewIsLegal(trade, emp);
+  return true;
 }
 
 async function postTrade() {
@@ -5336,8 +5341,12 @@ async function approveTrade(tradeId) {
     }
     return;
   }
-  if (!tradeCrewIsLegal(trade, accepter)) {
-    showToast("That trade would leave a required seat unfilled.", "error");
+  // The officer decides. Warn when the crew would not cover every required
+  // seat, but let them approve anyway (they may move someone else to cover it).
+  if (!tradeCrewIsLegal(trade, accepter) && !window.confirm(
+    `${accepter.name} may not be qualified for a required seat on ` +
+    `${unitById(trade.unitId)?.name || trade.unitId} on ${formatDate(trade.date)}. ` +
+    `Approve this trade anyway?`)) {
     return;
   }
 
@@ -5728,10 +5737,10 @@ function renderSupervisorInbox() {
           <strong>${escapeHtml(unitName)} — ${escapeHtml(t.role || "seat")}</strong>
           <p class="helper-text">${formatDate(t.date)} • ${escapeHtml(accepter?.name || "—")}
             covers ${escapeHtml(poster?.name || "—")} • pay stays with ${escapeHtml(poster?.name || "—")}</p>
-          ${legal ? "" : '<p class="helper-text" style="color:var(--danger)">Would leave a required seat unfilled.</p>'}
+          ${legal ? "" : '<p class="helper-text" style="color:var(--danger)">Heads up: with this trade, a required seat may not be covered by a qualified member. Approve only if you will cover it.</p>'}
         </div>
         <span class="button-row">
-          <button class="button button-primary button-small" data-approve-trade="${t.id}" ${legal ? "" : "disabled"}>Approve</button>
+          <button class="button button-primary button-small" data-approve-trade="${t.id}">Approve</button>
           <button class="button button-secondary button-small" data-deny-trade="${t.id}">Deny</button>
         </span>
       </div>
