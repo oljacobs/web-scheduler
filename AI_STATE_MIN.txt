@@ -1,5 +1,13 @@
 web-scheduler quick preload (app.js)
 
+TRADES SPLIT (2026-12-12): the Trades drawer has two separate forms. "Ask a coworker"
+(#trade-direct-shift, #trade-direct-partner, #trade-direct-notes, #trade-direct-btn -> sendDirectTrade,
+POST /api/scheduler/direct-trades/) and "Post to the trade board" (#trade-post-shift, #trade-post-notes,
+#trade-post-btn -> postBoardTrade, POST /api/scheduler/board-trades/; type "board"). isServerTrade(t)
+= type direct|board: withdraw/accept/approve/deny go to the direct-trades/<id>/... routes and never
+through persistAppState. Legacy type "trade" rows (and the no-API fallback) still use whole-state.
+Approval copy says "Shift Officer" (LT/Capt/MOF/BC on duty that day), matching backend notices.
+
 BACKEND: now the Django API (checklist.d7fr.org/api/scheduler) when
 APP_CONFIG.schedulerApiUrl is set (it IS, in prod). Supabase is the legacy
 fallback only (blank schedulerApiUrl). See README + fdchecklist SCHEDULER_BACKEND.md.
