@@ -2921,6 +2921,11 @@ function openSpecialAssignmentDialog() {
 // ─── Employee Roster ──────────────────────────────────────────────────────────
 
 function renderEmployeeRoster() {
+  const addButton = document.getElementById("add-employee-btn");
+  if (addButton) {
+    addButton.hidden = state.currentRole !== "supervisor";
+    addButton.onclick = openAddEmployeeDialog;
+  }
   const { search, shift, status, sort } = state.employeeFilter;
   const activeShift = getShiftForDate(state.currentDate);
   const query = search.trim().toLowerCase();
@@ -9796,4 +9801,83 @@ function attachPrintEvents() {
     closePrintOptions();
     window.print();
   });
+}
+
+
+function addEmployeeFormHtml() {
+  return `<form class="dialog-body">
+    <h3 id="add-employee-heading">Add employee</h3>
+    ${["name", "email", "badge", "title"].map((field) => `<label>${capitalize(field)}
+      <input name="${field}" type="${field === "email" ? "email" : "text"}"
+        maxlength="${field === "name" ? 200 : field === "email" ? 254 : field === "badge" ? 43 : 100}"
+        ${["name", "email"].includes(field) ? "required" : ""}></label>`).join("")}
+    <p class="helper-text">Use a d7fr.org email. Leave badge blank to assign the next available roster ID.</p>
+    <label>Shift <select name="shift"><option value="">Unassigned</option>
+      ${ALL_PLATOONS.map((shift) => `<option value="${shift}">${shift}</option>`).join("")}</select></label>
+    <fieldset><legend>Credentials</legend><div class="checkbox-grid">
+      ${employeeRoles.map((cap) => `<label class="check-tile"><input type="checkbox" name="certs" value="${cap}">
+        ${CAPABILITY_LABELS[cap] || capitalize(cap)}</label>`).join("")}</div></fieldset>
+    <fieldset><legend>Ride-up (acting) qualifications</legend><div class="checkbox-grid">
+      ${RIDE_UP_CAPABILITIES.map((cap) => `<label class="check-tile"><input type="checkbox" name="rideUp" value="${cap}">
+        Acting ${CAPABILITY_LABELS[cap] || capitalize(cap)}</label>`).join("")}</div></fieldset>
+    <label><input type="checkbox" name="isSupervisor"> Supervisor access</label>
+    <p class="helper-text" role="alert" data-add-error></p>
+    <div class="template-controls"><button type="button" class="button button-secondary" data-add-cancel>Cancel</button>
+      <button type="submit" class="button button-primary">Add employee</button></div>
+  </form>`;
+}
+
+async function addEmployeeTargeted(payload) {
+  const reply = await fetch(`${window.APP_CONFIG.schedulerApiUrl.replace(/\/$/, "")}/api/scheduler/employees/add/`, {
+    method: "POST", headers: await schedulerApiHeaders(), body: JSON.stringify(payload),
+  });
+  const data = await reply.json();
+  if (!reply.ok) throw new Error(Object.values(data).flat().join(" ") || "Could not add employee.");
+  state.employees.push(data.employee);
+  state.stateVersion = data.stateVersion;
+  // Keep the merge baseline aware of this server-owned addition.
+  if (serverBase?.employees) serverBase.employees.push(cloneJson(data.employee));
+  render();
+  return data.employee;
+}
+
+function openAddEmployeeDialog() {
+  if (state.currentRole !== "supervisor" || !usesSchedulerApi()) {
+    showToast("Supervisor sign-in and the scheduler server are required.", "error");
+    return;
+  }
+  document.getElementById("add-employee-dialog")?.remove();
+  const dlg = document.createElement("dialog");
+  dlg.id = "add-employee-dialog";
+  dlg.className = "app-dialog";
+  dlg.setAttribute("aria-labelledby", "add-employee-heading");
+  dlg.innerHTML = addEmployeeFormHtml();
+  document.body.appendChild(dlg);
+  const form = dlg.querySelector("form");
+  form.querySelector("[data-add-cancel]").onclick = () => dlg.close();
+  let busy = false;
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    busy = true;
+    const button = form.querySelector('[type="submit"]');
+    button.disabled = true;
+    const fields = new FormData(form);
+    const payload = Object.fromEntries(["name", "email", "badge", "title", "shift"].map((key) => [key, fields.get(key).trim()]));
+    payload.certs = fields.getAll("certs");
+    payload.rideUp = fields.getAll("rideUp");
+    payload.isSupervisor = fields.has("isSupervisor");
+    try {
+      await addEmployeeTargeted(payload);
+      dlg.close();
+      showToast("Employee added.", "success");
+    } catch (error) {
+      form.querySelector("[data-add-error]").textContent = `${error.message} If the connection dropped, refresh the directory before retrying.`;
+    } finally {
+      busy = false;
+      button.disabled = false;
+    }
+  });
+  dlg.addEventListener("close", () => dlg.remove());
+  dlg.showModal();
 }
