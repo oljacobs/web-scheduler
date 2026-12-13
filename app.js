@@ -1086,7 +1086,7 @@ async function submitCallbackAvailability(special = false) {
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail || "Could not add availability.");
-    state.stateVersion = data.stateVersion;
+    // Availability is outside the board payload; keep this tab's board version so a stale board still gets a 409.
     state.callbackAvailability = [...state.callbackAvailability, data];
     render();
     showToast("Availability added.");

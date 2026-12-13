@@ -1,4 +1,4 @@
-// Overtime notices queue an email AND a Teams copy; other notices stay email only.
+// Availability signup: overtime callback and special teams (TIFMAS, EMTF, Rescue) lists, officer filters, Central-time inputs.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -55,7 +55,7 @@ test("officer search includes team and purpose with general as its default", () 
   assert.match(index, /id="callback-candidate-purpose"/);
 });
 
-test("special signup sends selected team/purpose and adopts the server revision without PUT", async () => {
+test("special signup sends selected team/purpose without PUT and keeps the board version", async () => {
   const run = setup();
   run(`window.APP_CONFIG.schedulerApiUrl = "https://example.test";
     document.getElementById = (id) => id.includes("date") ? {value:"2026-12-20"} : {disabled:false};
@@ -66,12 +66,12 @@ test("special signup sends selected team/purpose and adopts the server revision 
       globalThis.sent = JSON.parse(options.body); globalThis.sentMethod = options.method;
       return {ok:true, json:async () => ({id:1, ...globalThis.sent, stateVersion:44})};
     };
-    state.callbackAvailability = [];`);
+    state.callbackAvailability = []; state.stateVersion = 7;`);
   await run('submitCallbackAvailability(true)');
   assert.equal(run('sent.team'), 'rescue');
   assert.equal(run('sent.purpose'), 'backfill');
   assert.equal(run('sentMethod'), 'POST');
-  assert.equal(run('state.stateVersion'), 44);
+  assert.equal(run('state.stateVersion'), 7);
   await run('submitCallbackAvailability(false)');
   assert.equal(run('sent.team'), 'general');
   assert.equal(run('sent.purpose'), 'callback');
