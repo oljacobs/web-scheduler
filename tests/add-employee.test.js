@@ -1,4 +1,4 @@
-// Overtime notices queue an email AND a Teams copy; other notices stay email only.
+// Add employee: officer-only dialog posting to /api/scheduler/employees/add/. Run: node --test tests/
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -63,5 +63,8 @@ test("server errors preserve roster and version", async () => {
 
 test("members cannot open add dialog", () => {
   const {run} = setup();
-  run('state.currentRole = "member"; showToast = () => {}; openAddEmployeeDialog()');
+  run('var toasts = []; state.currentRole = "member"; showToast = (m) => toasts.push(m); openAddEmployeeDialog()');
+  assert.equal(run("toasts.length"), 1);
+  assert.match(run("toasts[0]"), /Supervisor sign-in/);
+  assert.equal(run('document.getElementById("add-employee-dialog")'), null);
 });
