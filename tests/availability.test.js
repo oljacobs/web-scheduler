@@ -91,3 +91,14 @@ test("officer search passes team and purpose to the targeted GET", async () => {
   assert.match(run('searchUrl'), /team=emtf/);
   assert.match(run('searchUrl'), /purpose=deployment/);
 });
+
+test("team and purpose choices use the shared check-tile style with one default each", () => {
+  const run = setup();
+  const html = run('state.callbackAvailability = []; renderCallbackAvailability()');
+  assert.equal((html.match(/class="dialog-group availability-choices"/g) || []).length, 2);
+  for (const value of ["tifmas", "emtf", "rescue", "deployment", "backfill"]) {
+    assert.match(html, new RegExp(`<label class="check-tile"><input type="radio" name="availability-(team|purpose)" value="${value}"[^>]*><span>`));
+  }
+  assert.equal((html.match(/ checked>/g) || []).length, 2);
+  assert.equal((html.match(/class="panel personal-section"/g) || []).length, 2);
+});

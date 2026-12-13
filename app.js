@@ -2171,7 +2171,7 @@ async function loadCalendarMonth(start, end, keepShowing = false) {
   if (state.currentView === "calendar") render();
 }
 
-const AVAILABILITY_LABELS = { general: "Callback", tifmas: "TIFMAS", emtf: "EMTF", rescue: "Rescue" };
+const AVAILABILITY_LABELS = { general: "Callback", tifmas: "TIFMAS", emtf: "EMTF", rescue: "RESCUE" };
 
 function availabilityLabel(key) {
   const [team, purpose] = String(key).split(":");
@@ -5887,26 +5887,31 @@ function renderEmployeeUpcoming() {
     ${pendingList}`;
 }
 
+const AVAILABILITY_TEAM_LABELS = { tifmas: "TIFMAS", emtf: "EMTF", rescue: "RESCUE" };
+
 function renderCallbackAvailability() {
   const rows = (state.callbackAvailability || []).filter((row) => row.status === "active");
   const list = (special) => rows.filter((row) => ((row.team || "general") !== "general") === special)
-    .map((row) => `<article class="queue-item"><strong>${special ? `${escapeHtml(row.team.toUpperCase())} • ${row.purpose === "backfill" ? "Backfill OT for a deployment" : "Deployment"}` : "Overtime callback"}</strong>
-      <p>${escapeHtml(callbackDateSpanLabel(row))}</p><button class="button button-secondary" data-withdraw-callback="${row.id}">Withdraw</button></article>`).join("")
+    .map((row) => `<article class="queue-item"><div class="unit-card-header"><div>
+      <strong>${special ? `${escapeHtml(AVAILABILITY_TEAM_LABELS[row.team] || row.team)} • ${row.purpose === "backfill" ? "Backfill OT for a deployment" : "Deployment"}` : "Overtime callback"}</strong>
+      <p class="helper-text">${escapeHtml(callbackDateSpanLabel(row))}</p></div>
+      <button class="button button-secondary button-small" data-withdraw-callback="${row.id}">Withdraw</button></div></article>`).join("")
     || '<p class="helper-text">No availability submitted.</p>';
   const dates = (prefix) => `<div class="template-controls">
     <label>Start date<input id="${prefix}-start-date" type="date" required></label>
     <label>End date<input id="${prefix}-end-date" type="date" required></label>
     <button class="button button-primary" id="add-${prefix === "callback" ? "callback" : "team"}-availability-btn">Add availability</button></div>`;
+  const choices = (name, legend, options) => `<fieldset class="dialog-group availability-choices"><legend>${legend}</legend>
+        ${options.map(([value, label], i) => `<label class="check-tile"><input type="radio" name="${name}" value="${value}" ${i === 0 ? "checked" : ""}><span>${label}</span></label>`).join("")}
+      </fieldset>`;
   return `<h2>Availability</h2>
     <p class="helper-text">Each date covers 0800–0800 Central. Sign up up to ${state.callbackSettings.horizonDays || 21} days ahead.</p>
-    <section class="panel"><h3>Overtime callback</h3>${dates("callback")}<div class="stack-list">${list(false)}</div></section>
-    <section class="panel"><h3>Special teams</h3>
+    <section class="panel personal-section"><h3>Overtime callback</h3>${dates("callback")}<div class="stack-list">${list(false)}</div></section>
+    <section class="panel personal-section"><h3>Special teams</h3>
       <p class="helper-text">Any member may sign up, including for backfill OT during a deployment.</p>
-      <fieldset><legend>Team</legend><div class="template-controls">${["tifmas", "emtf", "rescue"].map((team, i) => `<label class="button button-secondary"><input type="radio" name="availability-team" value="${team}" ${i === 0 ? "checked" : ""}>${team.toUpperCase()}</label>`).join("")}</div></fieldset>
-      <fieldset><legend>Purpose</legend><div class="template-controls">
-        <label class="button button-secondary"><input type="radio" name="availability-purpose" value="deployment" checked>Deployment</label>
-        <label class="button button-secondary"><input type="radio" name="availability-purpose" value="backfill">Backfill OT for a deployment</label>
-      </div></fieldset>${dates("team")}<div class="stack-list">${list(true)}</div></section>`;
+      ${choices("availability-team", "Team", Object.entries(AVAILABILITY_TEAM_LABELS))}
+      ${choices("availability-purpose", "Purpose", [["deployment", "Deployment"], ["backfill", "Backfill OT for a deployment"]])}
+      ${dates("team")}<div class="stack-list">${list(true)}</div></section>`;
 }
 
 function callbackDateSpanLabel(row) {
