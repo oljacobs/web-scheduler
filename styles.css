@@ -1751,6 +1751,31 @@ textarea:disabled {
    than being pushed to the opposite edge. */
 .check-tile > span { flex: 1 1 auto; min-width: 0; }
 
+/* Availability drawer: team/purpose choices sit side by side and wrap on phones;
+   the picked one is marked, like a segmented control. */
+.availability-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 12px;
+}
+
+.availability-choices .check-tile { flex: 0 1 auto; gap: 8px; padding: 8px 12px; }
+
+/* Drawer panels drop their chrome (.drawer-pane .panel), so the two sign-up
+   sections get the drawer's own section divider back. */
+.drawer-pane .panel.personal-section {
+  margin-top: 4px;
+  padding-top: 14px;
+  border-top: 1px solid var(--panel-border);
+  border-radius: 0;
+}
+
+.availability-choices .check-tile:has(input:checked) {
+  border-color: var(--accent);
+  background: rgba(224, 168, 58, 0.12);
+}
+
 .editor-footer {
   display: flex;
   gap: 10px;
