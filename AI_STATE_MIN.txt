@@ -1,5 +1,13 @@
 web-scheduler quick preload (app.js)
 
+TRADES SPLIT (2026-12-12): the Trades drawer has two separate forms. "Ask a coworker"
+(#trade-direct-shift, #trade-direct-partner, #trade-direct-notes, #trade-direct-btn -> sendDirectTrade,
+POST /api/scheduler/direct-trades/) and "Post to the trade board" (#trade-post-shift, #trade-post-notes,
+#trade-post-btn -> postBoardTrade, POST /api/scheduler/board-trades/; type "board"). isServerTrade(t)
+= type direct|board: withdraw/accept/approve/deny go to the direct-trades/<id>/... routes and never
+through persistAppState. Legacy type "trade" rows (and the no-API fallback) still use whole-state.
+Approval copy says "Shift Officer" (LT/Capt/MOF/BC on duty that day), matching backend notices.
+
 BACKEND: now the Django API (checklist.d7fr.org/api/scheduler) when
 APP_CONFIG.schedulerApiUrl is set (it IS, in prod). Supabase is the legacy
 fallback only (blank schedulerApiUrl). See README + fdchecklist SCHEDULER_BACKEND.md.
@@ -840,5 +848,7 @@ PUBLISH -> SAVE (2026-11-29): #publish-btn reads "Save"; handlePublish() still s
 TEAMS OVERTIME ALERTS (2026-11-29): queueOvertimeNotice(fields) queues the same notice twice (channel "email" + channel "teams"); all six overtime notices (available x2, awarded, filled, not selected, mandatory) use it. Trades stay email-only. Backend sender posts teams rows to TEAMS_WORKFLOW_URL (fdchecklist scheduler/teams.py); blank URL = skipped server-side. Tests: tests/teams-notices.test.js.
 
 2026-11-29: Overtime award release. awardIsHeld(post) = awarded member still on that unit that day (not absent); banner, coverage list and Awarded badge use it. reconcileAwardedPosts() runs before officer saves: reopens such posts (open/requested), clears approvedEmployeeId, drops the removed member from applicants, audits. Tests: tests/award-release.test.js.
+
+EVENTS & TRADES CALENDAR (2026-12-12): view "calendar" (button after Month, title "Events & Trades"). renderEventsCalendar(range) is a Sun-Sat month grid from GET /api/scheduler/calendar/?start&end (backend checklists-project feat/department-calendar). CALENDAR_DATA caches one month (refetch after 5 min, keeps old data on screen while refreshing); loadCalendarMonth() re-renders when done; error shows a Try again button (data-calendar-retry). calendarItemsByDate() groups events (multi-day on each day), trades (pending shown only if the server sent them, i.e. officers) and availability counts (availabilityLabel: general=Callback, team:backfill = "<TEAM> OT"). Read-only; date buttons use data-nav-date -> Day view. shiftDate steps whole months like Month. No server = empty-state, no fetch. Tests: tests/events-calendar.test.js.
 
 2026-12-12 — Activity notice privacy (local, not deployed): members see only their own notices, including cached data; heading is My notices. Supervisors see Notice outbox. Metadata identifies To you or the named recipient, then from the creator. Backend enforces recipient scoping before the history cap. No write-path or schema changes.

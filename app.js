@@ -195,7 +195,8 @@ function cacheDom() {
     "pay-codes-toggle", "hours-toggle", "radios-toggle", "trades-toggle", "student-riders-toggle", "add-special-assignment", "cancel-special-assignment",
     "schedule-container", "schedule-title", "schedule-subtitle", "save-indicator",
     // Trade board
-    "trade-board", "trade-post-shift", "trade-post-notes", "trade-direct-partner", "trade-post-btn", "trade-balance",
+    "trade-board", "trade-post-shift", "trade-post-notes", "trade-post-btn", "trade-balance",
+    "trade-direct-shift", "trade-direct-partner", "trade-direct-notes", "trade-direct-btn",
     "unit-toggle-list", "notification-center", "notification-heading",
     "approval-queue", "audit-log", "print-btn", "notify-btn",
     "print-options", "print-sheet",
@@ -297,8 +298,9 @@ function wireEvents() {
   attachTemplateEvents();
   dom["export-audit-btn"]?.addEventListener("click", exportAuditLog);
   dom["coverage-days"]?.addEventListener("change", renderCoveragePanel);
-  dom["trade-post-btn"]?.addEventListener("click", postTrade);
-  dom["trade-post-shift"]?.addEventListener("change", renderTradeBoard);
+  dom["trade-post-btn"]?.addEventListener("click", postBoardTrade);
+  dom["trade-direct-btn"]?.addEventListener("click", sendDirectTrade);
+  dom["trade-direct-shift"]?.addEventListener("change", renderTradeBoard);
   dom["download-mandatory-btn"]?.addEventListener("click", downloadMandatoryTemplate);
   dom["mandatory-fy"]?.addEventListener("change", renderMandatorySummary);
   dom["mandatory-platoon"]?.addEventListener("change", renderMandatorySummary);
@@ -751,6 +753,16 @@ function callbackApiUrl(path) {
 
 function manualTradesApiUrl() {
   return `${window.APP_CONFIG.schedulerApiUrl.replace(/\/$/, "")}/api/scheduler/manual-trades/`;
+}
+
+// Trades owned by the server's targeted endpoints (never saved through /state/).
+// "direct" = sent to one named coworker; "board" = posted to the open board.
+function isServerTrade(trade) {
+  return trade?.type === "direct" || trade?.type === "board";
+}
+
+function boardTradesApiUrl() {
+  return `${window.APP_CONFIG.schedulerApiUrl.replace(/\/$/, "")}/api/scheduler/board-trades/`;
 }
 
 function directTradesApiUrl(path = "") {
@@ -1284,7 +1296,8 @@ function renderAlerts() {
 function renderSchedule() {
   const range = getDateRange();
   const viewLabels = { day: "Daily Schedule", week: "Weekly Schedule",
-    month: "Monthly Schedule", worksheet: "Daily Worksheet", admin: "Admin & Light Duty" };
+    month: "Monthly Schedule", worksheet: "Daily Worksheet", admin: "Admin & Light Duty",
+    calendar: "Events & Trades" };
   dom["schedule-title"].textContent = viewLabels[state.currentView] || "Schedule View";
   dom["schedule-subtitle"].textContent = `${formatDate(range[0])}${range.length > 1 ? ` through ${formatDate(range[range.length - 1])}` : ""}`;
 
@@ -1297,7 +1310,9 @@ function renderSchedule() {
     return;
   }
 
-  if (state.currentView === "admin") {
+  if (state.currentView === "calendar") {
+    dom["schedule-container"].innerHTML = renderEventsCalendar(range);
+  } else if (state.currentView === "admin") {
     dom["schedule-container"].innerHTML = renderAdminSchedule(range);
   } else if (state.currentView === "day") {
     dom["schedule-container"].innerHTML = renderTimelineCard(range[0]);
@@ -1318,6 +1333,7 @@ function renderSchedule() {
   attachMandatoryDailyEvents(dom["schedule-container"]);
   attachCalendarNavEvents();
   attachMonthModeEvents(dom["schedule-container"]);
+  attachCalendarRetryEvents(dom["schedule-container"]);
   attachWorksheetEvents(dom["schedule-container"]);
   attachUnitServiceEvents(dom["schedule-container"]);
   if (BOARD_MOVE.source && BOARD_MOVE.mode === "tap") {
@@ -2096,6 +2112,135 @@ function attachMonthModeEvents(root) {
     button.addEventListener("click", () => {
       MONTH_UI.names = button.dataset.monthMode === "names";
       try { localStorage.setItem(MONTH_UI_KEY, MONTH_UI.names ? "1" : "0"); } catch (e) { /* not remembered */ }
+      render();
+    });
+  });
+}
+
+// ─── Events & Trades calendar (2026-12-12) ────────────────────────────────────
+// A month grid fed by GET /api/scheduler/calendar/: department events synced
+// from the events@d7fr.org mailbox, approved trades (pending ones too, for
+// officers -- the server decides), and how many members offered availability
+// each day. Read-only; tapping a date opens that day on the board.
+const CALENDAR_DATA = { key: "", status: "idle", data: null, loadedAt: 0 };
+const CALENDAR_STALE_MS = 5 * 60 * 1000;   // events sync every 15 min server-side
+
+function calendarApiUrl(start, end) {
+  return `${window.APP_CONFIG.schedulerApiUrl.replace(/\/$/, "")}/api/scheduler/calendar/?start=${start}&end=${end}`;
+}
+
+// A stale refresh keeps showing the old month until the new one arrives.
+async function loadCalendarMonth(start, end, keepShowing = false) {
+  const key = `${start}|${end}`;
+  if (keepShowing) CALENDAR_DATA.loadedAt = Date.now();
+  else Object.assign(CALENDAR_DATA, { key, status: "loading", data: null });
+  try {
+    const response = await fetch(calendarApiUrl(start, end), { headers: await schedulerApiHeaders() });
+    if (!response.ok) throw new Error(`Calendar load failed with status ${response.status}`);
+    const data = await response.json();
+    if (CALENDAR_DATA.key !== key) return;
+    Object.assign(CALENDAR_DATA, { status: "ready", data, loadedAt: Date.now() });
+  } catch (error) {
+    console.warn(error);
+    if (CALENDAR_DATA.key === key) CALENDAR_DATA.status = "error";
+  }
+  if (state.currentView === "calendar") render();
+}
+
+const AVAILABILITY_LABELS = { general: "Callback", tifmas: "TIFMAS", emtf: "EMTF", rescue: "Rescue" };
+
+function availabilityLabel(key) {
+  const [team, purpose] = String(key).split(":");
+  const name = AVAILABILITY_LABELS[team] || team;
+  return purpose === "backfill" ? `${name} OT` : name;
+}
+
+function calendarEventTime(event) {
+  if (event.allDay) return "All day";
+  const match = /T(\d{2}):(\d{2})/.exec(event.start || "");
+  return match ? `${match[1]}${match[2]}` : "";
+}
+
+// Groups the API payload by Central date. Multi-day events land on each day.
+function calendarItemsByDate(data, dates) {
+  const byDate = new Map(dates.map((date) => [date, { events: [], trades: [], availability: [] }]));
+  (data?.events || []).forEach((event) => {
+    dates.forEach((date) => {
+      if (date >= event.startDate && date <= event.endDate) byDate.get(date).events.push(event);
+    });
+  });
+  (data?.trades || []).forEach((trade) => byDate.get(trade.date)?.trades.push(trade));
+  Object.entries(data?.availability || {}).forEach(([date, counts]) => {
+    const day = byDate.get(date);
+    if (day) day.availability = Object.entries(counts).map(([key, count]) => ({ key, label: availabilityLabel(key), count }));
+  });
+  return byDate;
+}
+
+function renderEventsCalendar(dates) {
+  if (!usesSchedulerApi()) {
+    return `<p class="empty-state">The calendar needs the scheduler server.</p>`;
+  }
+  const start = dates[0];
+  const end = dates[dates.length - 1];
+  const key = `${start}|${end}`;
+  const stale = CALENDAR_DATA.status === "ready" && Date.now() - CALENDAR_DATA.loadedAt > CALENDAR_STALE_MS;
+  if (CALENDAR_DATA.key !== key || CALENDAR_DATA.status === "idle" || stale) {
+    if (!stale) Object.assign(CALENDAR_DATA, { key, status: "loading", data: null });
+    loadCalendarMonth(start, end, stale);
+  }
+  if (CALENDAR_DATA.status === "loading" || CALENDAR_DATA.key !== key) {
+    return `<p class="helper-text" role="status">Loading calendar…</p>`;
+  }
+  if (CALENDAR_DATA.status === "error") {
+    return `<p class="empty-state">Couldn't load the calendar. <button type="button" class="button button-secondary" data-calendar-retry>Try again</button></p>`;
+  }
+
+  const today = todayIso();
+  const byDate = calendarItemsByDate(CALENDAR_DATA.data, dates);
+  const lead = new Date(`${start}T12:00:00`).getDay();
+  const blanks = Array.from({ length: lead }, () => `<div class="ec-day is-blank" aria-hidden="true"></div>`).join("");
+  const cells = dates.map((date) => {
+    const day = byDate.get(date);
+    const shift = getShiftForDate(date);
+    const events = day.events.map((event) => `
+      <li class="ec-event"${event.location ? ` title="${escapeHtml(event.location)}"` : ""}>
+        <span class="ec-time">${escapeHtml(calendarEventTime(event))}</span>
+        ${event.link ? `<a href="${escapeHtml(event.link)}" target="_blank" rel="noopener">${escapeHtml(event.subject)}</a>` : escapeHtml(event.subject)}
+      </li>`).join("");
+    const trades = day.trades.map((trade) => {
+      const pending = trade.status !== "approved";
+      const who = trade.coveredBy ? `${lastName(trade.coveredBy)} for ${lastName(trade.requester)}` : `${lastName(trade.requester)} · open`;
+      return `<li class="ec-trade${pending ? " is-pending" : ""}">
+        <span class="badge ${pending ? "badge-warning" : "badge-soft"}">${pending ? "Pending" : "Trade"}</span>
+        ${escapeHtml(who)}${trade.unit ? ` · ${escapeHtml(trade.unit)}` : ""}</li>`;
+    }).join("");
+    const avail = day.availability.map((a) =>
+      `<span class="ec-avail" title="${a.count} available">${escapeHtml(a.label)} ${a.count}</span>`).join("");
+    const classes = `ec-day${date === today ? " is-today" : ""}${date === state.currentDate ? " is-selected" : ""}`;
+    return `<div class="${classes}">
+        <div class="ec-day-head">
+          <button type="button" data-nav-date="${date}" aria-label="Open ${formatDate(date)}">${Number(date.slice(8))}</button>
+          <span class="shift-chip shift-${escapeHtml(String(shift).toLowerCase())}">${shift === "off" ? "·" : escapeHtml(shift)}</span>
+        </div>
+        ${events ? `<ul class="ec-list">${events}</ul>` : ""}
+        ${trades ? `<ul class="ec-list">${trades}</ul>` : ""}
+        ${avail ? `<div class="ec-avails">${avail}</div>` : ""}
+      </div>`;
+  }).join("");
+  const dow = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => `<div class="ec-dow">${d}</div>`).join("");
+  const pendingNote = CALENDAR_DATA.data?.pendingTradesShown ? " · pending trades shown to officers only" : "";
+  return `
+    <div class="events-calendar">
+      <div class="ec-grid">${dow}${blanks}${cells}</div>
+      <p class="helper-text">Events from events@d7fr.org${pendingNote} · tap a date to open that day</p>
+    </div>`;
+}
+
+function attachCalendarRetryEvents(root) {
+  root?.querySelectorAll("[data-calendar-retry]").forEach((button) => {
+    button.addEventListener("click", () => {
+      CALENDAR_DATA.status = "idle";
       render();
     });
   });
@@ -5178,35 +5323,61 @@ function canAcceptTrade(trade, employeeId) {
   return true;
 }
 
-async function postTrade() {
-  const value = dom["trade-post-shift"]?.value;
-  if (!state.currentUserId || !value) {
-    showToast("Choose one of your shifts to post.", "error");
+function selectedShift(selectId) {
+  const value = dom[selectId]?.value;
+  if (!state.currentUserId || !value) return null;
+  const [date, unitId, role, rawStartMinute] = value.split("|");
+  return { date, unitId, role, startMinute: Number.parseInt(rawStartMinute, 10) || 0 };
+}
+
+// Ask ONE named coworker to cover a shift. They accept, then a Shift Officer decides.
+async function sendDirectTrade() {
+  const shift = selectedShift("trade-direct-shift");
+  const partnerId = dom["trade-direct-partner"]?.value || "";
+  if (!shift) { showToast("Choose the shift you need covered.", "error"); return; }
+  if (!partnerId) { showToast("Choose the coworker to ask.", "error"); return; }
+  if (!usesSchedulerApi()) {
+    showToast("Trade requests require the secured scheduler service.", "error");
     return;
   }
-  const [date, unitId, role, rawStartMinute] = value.split("|");
-  const startMinute = Number.parseInt(rawStartMinute, 10) || 0;
-  const partnerId = dom["trade-direct-partner"]?.value || "";
+  const note = (dom["trade-direct-notes"]?.value || "").slice(0, 300);
+  try {
+    const response = await fetch(directTradesApiUrl(), {
+      method: "POST", headers: await schedulerApiHeaders(),
+      body: JSON.stringify({ ...shift, partnerId, note }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.detail || "Could not send the trade request.");
+    if (dom["trade-direct-notes"]) dom["trade-direct-notes"].value = "";
+    await refreshTargetedSchedulerState();
+    showToast(`Request sent to ${employeeById(partnerId)?.name || "your coworker"}. A Shift Officer approves it after they accept.`, "success");
+  } catch (error) {
+    showToast(error.message || "Could not send the trade request.", "error");
+  }
+}
+
+// Post a shift to the open trade board. Anyone may accept; a Shift Officer decides.
+async function postBoardTrade() {
+  const shift = selectedShift("trade-post-shift");
+  if (!shift) { showToast("Choose the shift to post.", "error"); return; }
   const note = (dom["trade-post-notes"]?.value || "").slice(0, 300);
-  if (partnerId) {
-    if (!usesSchedulerApi()) {
-      showToast("Direct trades require the secured scheduler service.", "error");
-      return;
-    }
+  if (usesSchedulerApi()) {
     try {
-      const response = await fetch(directTradesApiUrl(), {
-        method: "POST", headers: await schedulerApiHeaders(),
-        body: JSON.stringify({ date, unitId, startMinute, partnerId, note }),
+      const response = await fetch(boardTradesApiUrl(), {
+        method: "POST", headers: await schedulerApiHeaders(), body: JSON.stringify({ ...shift, note }),
       });
       const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.detail || "Could not send the direct trade request.");
+      if (!response.ok) throw new Error(data.detail || "Could not post to the trade board.");
+      if (dom["trade-post-notes"]) dom["trade-post-notes"].value = "";
       await refreshTargetedSchedulerState();
-      showToast("Direct trade request sent. It needs their acceptance and officer approval.", "success");
+      showToast("Posted to the trade board.", "success");
     } catch (error) {
-      showToast(error.message || "Could not send the direct trade request.", "error");
+      showToast(error.message || "Could not post to the trade board.", "error");
     }
     return;
   }
+  // Legacy (no scheduler API): local state, saved with the whole schedule.
+  const { date, unitId, role } = shift;
   const trade = {
     id: `TR-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     status: "posted",
@@ -5236,17 +5407,17 @@ async function cancelTrade(tradeId) {
     showToast("Already accepted — a supervisor has to resolve it.", "error");
     return;
   }
-  if (trade.type === "direct") {
+  if (isServerTrade(trade)) {
     try {
       const response = await fetch(directTradesApiUrl(`${encodeURIComponent(tradeId)}/withdraw/`), {
         method: "POST", headers: await schedulerApiHeaders(),
       });
       const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.detail || "Could not withdraw the direct trade.");
+      if (!response.ok) throw new Error(data.detail || "Could not withdraw the trade.");
       await refreshTargetedSchedulerState();
-      showToast("Direct trade request withdrawn.", "success");
+      showToast(trade.type === "board" ? "Removed from the trade board." : "Trade request withdrawn.", "success");
     } catch (error) {
-      showToast(error.message || "Could not withdraw the direct trade.", "error");
+      showToast(error.message || "Could not withdraw the trade.", "error");
     }
     return;
   }
@@ -5265,17 +5436,17 @@ async function acceptTrade(tradeId) {
     showToast("You are not eligible to cover this shift.", "error");
     return;
   }
-  if (trade.type === "direct") {
+  if (isServerTrade(trade)) {
     try {
       const response = await fetch(directTradesApiUrl(`${encodeURIComponent(tradeId)}/accept/`), {
         method: "POST", headers: await schedulerApiHeaders(),
       });
       const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.detail || "Could not accept the direct trade.");
+      if (!response.ok) throw new Error(data.detail || "Could not accept the trade.");
       await refreshTargetedSchedulerState();
-      showToast("Accepted — this is now waiting for officer approval.", "success");
+      showToast("Accepted — a Shift Officer approves or denies it next.", "success");
     } catch (error) {
-      showToast(error.message || "Could not accept the direct trade.", "error");
+      showToast(error.message || "Could not accept the trade.", "error");
     }
     return;
   }
@@ -5333,7 +5504,7 @@ async function approveTrade(tradeId) {
   const accepter = employeeById(trade.partnerId);
   const poster = employeeById(trade.employeeId);
   if (!accepter || !poster) return;
-  if (trade.type === "direct") {
+  if (isServerTrade(trade)) {
     try {
       const response = await fetch(directTradesApiUrl(`${encodeURIComponent(tradeId)}/decision/`), {
         method: "POST", headers: await schedulerApiHeaders(), body: JSON.stringify({ decision: "approve" }),
@@ -5400,7 +5571,7 @@ async function denyTrade(tradeId) {
   if (state.currentRole !== "supervisor") return;
   const trade = tradeById(tradeId);
   if (!trade) return;
-  if (trade.type === "direct") {
+  if (isServerTrade(trade)) {
     try {
       const response = await fetch(directTradesApiUrl(`${encodeURIComponent(tradeId)}/decision/`), {
         method: "POST", headers: await schedulerApiHeaders(), body: JSON.stringify({ decision: "deny" }),
@@ -5435,33 +5606,36 @@ function renderTradeBoard() {
   if (!boardEl) return;
   const me = state.currentUserId;
 
-  // Post form: only your OWN upcoming shifts, so nobody can post someone else's.
+  // Both forms list only your OWN upcoming shifts, so nobody can post someone else's.
   const postable = me ? postableShiftsFor(me, 120) : [];
-  if (dom["trade-post-shift"]) {
-    const selectedShift = dom["trade-post-shift"].value;
-    dom["trade-post-shift"].innerHTML = postable.length
-      ? postable.map((sh) => `<option value="${sh.date}|${sh.unitId}|${escapeHtml(sh.role)}|${sh.startMinute}">
-          ${formatDate(sh.date)} — ${escapeHtml(sh.unitName)} (${escapeHtml(sh.label)})
-        </option>`).join("")
-      : `<option value="">No upcoming shifts to post</option>`;
-    if ([...dom["trade-post-shift"].options].some((option) => option.value === selectedShift)) {
-      dom["trade-post-shift"].value = selectedShift;
-    }
-    dom["trade-post-shift"].disabled = !postable.length;
-    if (dom["trade-post-btn"]) dom["trade-post-btn"].disabled = !postable.length;
-  }
+  const shiftOptions = postable.length
+    ? postable.map((sh) => `<option value="${sh.date}|${sh.unitId}|${escapeHtml(sh.role)}|${sh.startMinute}">
+        ${formatDate(sh.date)} — ${escapeHtml(sh.unitName)} (${escapeHtml(sh.label)})
+      </option>`).join("")
+    : `<option value="">No upcoming shifts</option>`;
+  [["trade-post-shift", "trade-post-btn"], ["trade-direct-shift", "trade-direct-btn"]].forEach(([selectId, buttonId]) => {
+    const select = dom[selectId];
+    if (!select) return;
+    const previous = select.value;
+    select.innerHTML = shiftOptions;
+    if ([...select.options].some((option) => option.value === previous)) select.value = previous;
+    select.disabled = !postable.length;
+    if (dom[buttonId]) dom[buttonId].disabled = !postable.length;
+  });
   if (dom["trade-direct-partner"]) {
-    const [date, unitId, role] = (dom["trade-post-shift"]?.value || "").split("|");
+    const [date, unitId, role] = (dom["trade-direct-shift"]?.value || "").split("|");
     const draft = { employeeId: me, date, unitId, role, status: "posted", type: "direct" };
     const selectedPartner = dom["trade-direct-partner"].value;
     const candidates = activeEmployees().filter((employee) =>
       canAcceptTrade({ ...draft, partnerId: employee.id }, employee.id));
-    dom["trade-direct-partner"].innerHTML = `<option value="">Post to the open board</option>`
+    dom["trade-direct-partner"].innerHTML = `<option value="">Choose a coworker</option>`
       + candidates.map((employee) => `<option value="${escapeHtml(employee.id)}">${escapeHtml(employee.name)}</option>`).join("");
     if ([...dom["trade-direct-partner"].options].some((option) => option.value === selectedPartner)) {
       dom["trade-direct-partner"].value = selectedPartner;
     }
-    dom["trade-direct-partner"].disabled = !usesSchedulerApi() || !candidates.length;
+    const usable = usesSchedulerApi() && candidates.length && postable.length;
+    dom["trade-direct-partner"].disabled = !usable;
+    if (dom["trade-direct-btn"]) dom["trade-direct-btn"].disabled = !usable;
   }
 
   if (dom["trade-balance"] && me) {
@@ -5493,7 +5667,7 @@ function renderTradeBoard() {
 
     let action = "";
     if (t.status === "accepted") {
-      action = `<span class="badge badge-warning">Accepted — awaiting approval</span>`;
+      action = `<span class="badge badge-warning">Accepted — waiting on a Shift Officer</span>`;
     } else if (mine) {
       action = `<button class="button button-secondary button-small" data-cancel-trade="${t.id}">Withdraw</button>`;
     } else if (eligible) {
@@ -5507,7 +5681,9 @@ function renderTradeBoard() {
         <div>
           <strong>${escapeHtml(unitName)} — ${escapeHtml(t.role || "seat")}</strong>
           <p class="helper-text">${formatDate(t.date)} • ${getShiftForDate(t.date)} shift •
-            ${t.type === "direct" ? `sent directly to ${escapeHtml(accepter?.name || "—")}` : "posted by " + escapeHtml(poster?.name || "—")}${t.status === "accepted" && accepter ? ` • accepted by ${escapeHtml(accepter.name)}` : ""}</p>
+            ${t.type === "direct"
+              ? `<span class="badge badge-soft">Request</span> ${escapeHtml(poster?.name || "—")} → ${escapeHtml(accepter?.name || "—")}`
+              : `<span class="badge badge-soft">Trade board</span> posted by ${escapeHtml(poster?.name || "—")}`}${t.status === "accepted" && accepter && t.type !== "direct" ? ` • accepted by ${escapeHtml(accepter.name)}` : ""}</p>
           ${t.notes ? `<p class="helper-text">"${escapeHtml(t.notes)}"</p>` : ""}
         </div>
         <div class="unit-card-actions">${action}</div>
@@ -6944,7 +7120,7 @@ function showToast(message, type = "success") {
 // ─── Date / Schedule Helpers ──────────────────────────────────────────────────
 
 function shiftDate(direction) {
-  if (state.currentView === "month") {
+  if (state.currentView === "month" || state.currentView === "calendar") {
     // Whole months, so the arrows never skip or repeat one.
     const [year, month] = state.currentDate.split("-").map(Number);
     const next = new Date(year, month - 1 + direction, 1);

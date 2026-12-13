@@ -90,6 +90,8 @@
                 <button data-view="day" class="view-button is-active">Day</button>
                 <button data-view="week" class="view-button">Week</button>
                 <button data-view="month" class="view-button">Month</button>
+                <!-- Department events (events@d7fr.org), trades and availability. -->
+                <button data-view="calendar" class="view-button">Calendar</button>
                 <!-- The day as one dense table (hours, pay codes, radios, notes). -->
                 <button data-view="worksheet" class="view-button">Worksheet</button>
                 <!-- Admin/light duty is a separate board on purpose: 10hr Mon-Thu
@@ -516,33 +518,50 @@
             <section class="panel">
               <div class="panel-heading">
                 <div>
-                  <h2>Trade Board</h2>
+                  <h2>Trades</h2>
                   <p class="helper-text">
-                    Post to the board, or send a request directly to one coworker. A direct request
-                    needs their acceptance and officer approval. The person covering works it
-                    <strong>unpaid</strong>; you keep that day's pay and owe them a day back.
+                    Two ways to get a shift covered. Either way, a Shift Officer for that day
+                    (LT, Captain, MOF or BC) approves or denies it after someone accepts. The person
+                    covering works it <strong>unpaid</strong>; you keep that day's pay and owe them a day back.
                   </p>
                 </div>
               </div>
 
               <div id="trade-balance"></div>
 
-              <div class="template-controls" style="margin-top:14px">
+              <h3 class="trade-form-title">Ask a coworker</h3>
+              <p class="helper-text">Send one shift to one person. Only they can accept it.</p>
+              <div class="template-controls">
                 <label>
-                  Post one of your shifts
+                  Your shift
+                  <select id="trade-direct-shift"></select>
+                </label>
+                <label>
+                  Coworker
+                  <select id="trade-direct-partner"></select>
+                </label>
+                <label>
+                  Note (optional)
+                  <input id="trade-direct-notes" type="text" maxlength="300" placeholder="Payback date, context" />
+                </label>
+                <button id="trade-direct-btn" class="button button-primary">Send request</button>
+              </div>
+
+              <h3 class="trade-form-title">Post to the trade board</h3>
+              <p class="helper-text">Anyone can pick it up.</p>
+              <div class="template-controls">
+                <label>
+                  Your shift
                   <select id="trade-post-shift"></select>
                 </label>
                 <label>
                   Note (optional)
                   <input id="trade-post-notes" type="text" maxlength="300" placeholder="Reason, preference, context" />
                 </label>
-                <label>
-                  Send directly to (optional)
-                  <select id="trade-direct-partner"></select>
-                </label>
-                <button id="trade-post-btn" class="button button-primary">Post / send request</button>
+                <button id="trade-post-btn" class="button button-secondary">Post to board</button>
               </div>
 
+              <h3 class="trade-form-title">Open trades</h3>
               <div id="trade-board" class="stack-list" style="margin-top:14px"></div>
             </section>
           </div>
