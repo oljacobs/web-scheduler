@@ -225,7 +225,7 @@ function cacheDom() {
     "mandatory-preview-btn", "mandatory-apply-btn", "mandatory-import-message",
     "mandatory-import-preview", "mandatory-summary",
     "callback-horizon-days", "save-callback-settings-btn", "callback-settings-message",
-    "callback-candidate-start-date", "callback-candidate-end-date", "callback-candidate-start", "callback-candidate-end", "callback-candidate-cap", "callback-overtime-post", "callback-specific-time-toggle", "callback-specific-time-fields", "find-callback-candidates-btn", "callback-candidate-list", "callback-history-list",
+    "callback-candidate-start-date", "callback-candidate-end-date", "callback-candidate-start", "callback-candidate-end", "callback-candidate-cap", "callback-candidate-team", "callback-candidate-purpose", "callback-overtime-post", "callback-specific-time-toggle", "callback-specific-time-fields", "find-callback-candidates-btn", "callback-candidate-list", "callback-history-list",
     "snapshot-report-start", "snapshot-report-end", "snapshot-report-kind", "load-snapshot-report-btn", "capture-snapshot-btn", "snapshot-report-message", "snapshot-report-summary", "snapshot-report-list",
     "tool-drawer", "drawer-badge", "reserve-panel",
     "surface-schedule-btn", "surface-admin-btn", "schedule-surface", "admin-surface",
@@ -939,11 +939,11 @@ async function loadCallbackAvailability() {
   if (!usesSchedulerApi()) return;
   try {
     const response = await fetch(callbackAvailabilityUrl(), { headers: await schedulerApiHeaders() });
-    if (!response.ok) throw new Error(`Callback availability load failed with status ${response.status}`);
+    if (!response.ok) throw new Error(`Availability load failed with status ${response.status}`);
     const data = await response.json();
     state.callbackAvailability = Array.isArray(data.availability) ? data.availability : [];
   } catch (error) {
-    console.warn("Callback availability unavailable", error);
+    console.warn("Availability unavailable", error);
   }
 }
 
@@ -995,9 +995,11 @@ async function findCallbackCandidates() {
   const end = state.callbackSpecificTime ? dom["callback-candidate-end"]?.value : dom["callback-candidate-end-date"]?.value;
   if (!start || !end) return showToast(state.callbackSpecificTime ? "Choose a start and end time." : "Choose a start and end date.", "error");
   const range = state.callbackSpecificTime
-    ? { startAt: new Date(start).toISOString(), endAt: new Date(end).toISOString() }
+    ? { startAt: centralInputToUtc(start), endAt: centralInputToUtc(end) }
     : callbackShiftDateRange(start, end);
-  const query = new URLSearchParams({ ...range, requiredCap: dom["callback-candidate-cap"].value });
+  const query = new URLSearchParams({ ...range, requiredCap: dom["callback-candidate-cap"].value,
+    team: dom["callback-candidate-team"].value,
+    ...(dom["callback-candidate-purpose"].value ? { purpose: dom["callback-candidate-purpose"].value } : {}) });
   try {
     const response = await fetch(`${callbackApiUrl("candidates/")}?${query}`, { headers: await schedulerApiHeaders() });
     const data = await response.json();
@@ -1049,7 +1051,7 @@ async function saveCallbackSettings() {
     });
     if (!response.ok) throw new Error(`Callback settings save failed with status ${response.status}`);
     state.callbackSettings = { ...state.callbackSettings, ...await response.json() };
-    showToast(`Callback availability window set to ${horizonDays} days.`);
+    showToast(`Availability window set to ${horizonDays} days.`);
     renderCallbackSettings();
   } catch (error) {
     console.error("Callback settings save failed", error);
@@ -1059,39 +1061,61 @@ async function saveCallbackSettings() {
   }
 }
 
-async function submitCallbackAvailability() {
+async function submitCallbackAvailability(special = false) {
   if (!usesSchedulerApi()) {
-    showToast("Callback availability requires the scheduler server connection.", "error");
+    showToast("Availability requires the scheduler server connection.", "error");
     return;
   }
-  const startInput = document.getElementById("callback-start-date");
-  const endInput = document.getElementById("callback-end-date");
+  const startInput = document.getElementById(special ? "team-start-date" : "callback-start-date");
+  const endInput = document.getElementById(special ? "team-end-date" : "callback-end-date");
   if (!startInput?.value || !endInput?.value) {
     showToast("Choose both a start and end date.", "error");
     return;
   }
   const range = callbackShiftDateRange(startInput.value, endInput.value);
+  const team = special ? document.querySelector('[name="availability-team"]:checked').value : "general";
+  const purpose = special ? document.querySelector('[name="availability-purpose"]:checked').value : "callback";
+  const button = document.getElementById(special ? "add-team-availability-btn" : "add-callback-availability-btn");
+  if (button.disabled) return;
+  button.disabled = true;
   try {
     const response = await fetch(callbackAvailabilityUrl(), {
       method: "POST",
       headers: await schedulerApiHeaders(),
-      body: JSON.stringify(range),
+      body: JSON.stringify({ ...range, team, purpose }),
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail || "Could not add availability.");
+    state.stateVersion = data.stateVersion;
     state.callbackAvailability = [...state.callbackAvailability, data];
     render();
-    showToast("Callback availability added.");
+    showToast("Availability added.");
   } catch (error) {
-    showToast(error.message || "Could not add availability.", "error");
+    showToast(error.message || "Could not add availability. Refresh your list before retrying after a connection loss.", "error");
+  } finally {
+    button.disabled = false;
   }
 }
 
+// Interpret all availability controls as Central time, regardless of device timezone.
+function centralInputToUtc(value) {
+  const target = Date.parse(`${value.length === 10 ? value + "T08:00:00" : value}Z`);
+  let instant = target;
+  for (let i = 0; i < 3; i++) {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+    }).formatToParts(new Date(instant)).map((part) => [part.type, part.value]));
+    const wall = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute, +parts.second);
+    instant += target - wall;
+  }
+  return new Date(instant).toISOString();
+}
+
 function callbackShiftDateRange(startDate, endDate) {
-  const startAt = new Date(`${startDate}T08:00:00`);
-  const endAt = new Date(`${endDate}T08:00:00`);
-  endAt.setDate(endAt.getDate() + 1);
-  return { startAt: startAt.toISOString(), endAt: endAt.toISOString() };
+  const next = new Date(`${endDate}T12:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + 1);
+  return { startAt: centralInputToUtc(startDate), endAt: centralInputToUtc(next.toISOString().slice(0, 10)) };
 }
 
 async function withdrawCallbackAvailability(id) {
@@ -1104,7 +1128,7 @@ async function withdrawCallbackAvailability(id) {
     if (!response.ok) throw new Error(data.detail || "Could not withdraw availability.");
     state.callbackAvailability = state.callbackAvailability.map((row) => row.id === data.id ? data : row);
     render();
-    showToast("Callback availability withdrawn.");
+    showToast("Availability withdrawn.");
   } catch (error) {
     showToast(error.message || "Could not withdraw availability.", "error");
   }
@@ -5801,7 +5825,8 @@ function renderMyCallbackPanel() {
   // Don't rebuild while the member is typing dates into it.
   if (el.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
   el.innerHTML = renderCallbackAvailability();
-  el.querySelector("#add-callback-availability-btn")?.addEventListener("click", submitCallbackAvailability);
+  el.querySelector("#add-callback-availability-btn")?.addEventListener("click", () => submitCallbackAvailability(false));
+  el.querySelector("#add-team-availability-btn")?.addEventListener("click", () => submitCallbackAvailability(true));
   el.querySelectorAll("[data-withdraw-callback]").forEach((button) =>
     button.addEventListener("click", () => withdrawCallbackAvailability(button.dataset.withdrawCallback)));
 }
@@ -5864,27 +5889,31 @@ function renderEmployeeUpcoming() {
 
 function renderCallbackAvailability() {
   const rows = (state.callbackAvailability || []).filter((row) => row.status === "active");
-  const list = rows.length
-    ? rows.map((row) => `<div class="personal-row"><span>${escapeHtml(callbackDateSpanLabel(row))}</span><button class="button button-secondary button-small" data-withdraw-callback="${row.id}">Withdraw</button></div>`).join("")
-    : '<p class="helper-text">No callback availability submitted.</p>';
-  const horizon = state.callbackSettings.horizonDays || 21;
-  return `<div class="personal-section">
-    <h3>Callback availability</h3>
-    <p class="helper-text">Submit the dates you are available for callback. Each date covers the full 0800–0800 shift day. You may add availability up to ${horizon} days ahead.</p>
-    <div class="template-controls">
-      <label>Start date<input id="callback-start-date" type="date" required /></label>
-      <label>End date<input id="callback-end-date" type="date" required /></label>
-      <button class="button button-primary" id="add-callback-availability-btn">Add availability</button>
-    </div>
-    <div class="stack-list">${list}</div>
-  </div>`;
+  const list = (special) => rows.filter((row) => ((row.team || "general") !== "general") === special)
+    .map((row) => `<article class="queue-item"><strong>${special ? `${escapeHtml(row.team.toUpperCase())} • ${row.purpose === "backfill" ? "Backfill OT for a deployment" : "Deployment"}` : "Overtime callback"}</strong>
+      <p>${escapeHtml(callbackDateSpanLabel(row))}</p><button class="button button-secondary" data-withdraw-callback="${row.id}">Withdraw</button></article>`).join("")
+    || '<p class="helper-text">No availability submitted.</p>';
+  const dates = (prefix) => `<div class="template-controls">
+    <label>Start date<input id="${prefix}-start-date" type="date" required></label>
+    <label>End date<input id="${prefix}-end-date" type="date" required></label>
+    <button class="button button-primary" id="add-${prefix === "callback" ? "callback" : "team"}-availability-btn">Add availability</button></div>`;
+  return `<h2>Availability</h2>
+    <p class="helper-text">Each date covers 0800–0800 Central. Sign up up to ${state.callbackSettings.horizonDays || 21} days ahead.</p>
+    <section class="panel"><h3>Overtime callback</h3>${dates("callback")}<div class="stack-list">${list(false)}</div></section>
+    <section class="panel"><h3>Special teams</h3>
+      <p class="helper-text">Any member may sign up, including for backfill OT during a deployment.</p>
+      <fieldset><legend>Team</legend><div class="template-controls">${["tifmas", "emtf", "rescue"].map((team, i) => `<label class="button button-secondary"><input type="radio" name="availability-team" value="${team}" ${i === 0 ? "checked" : ""}>${team.toUpperCase()}</label>`).join("")}</div></fieldset>
+      <fieldset><legend>Purpose</legend><div class="template-controls">
+        <label class="button button-secondary"><input type="radio" name="availability-purpose" value="deployment" checked>Deployment</label>
+        <label class="button button-secondary"><input type="radio" name="availability-purpose" value="backfill">Backfill OT for a deployment</label>
+      </div></fieldset>${dates("team")}<div class="stack-list">${list(true)}</div></section>`;
 }
 
 function callbackDateSpanLabel(row) {
   const start = new Date(row.startAt);
   const end = new Date(row.endAt);
   end.setDate(end.getDate() - 1);
-  const options = { month: "short", day: "numeric", year: "numeric" };
+  const options = { month: "short", day: "numeric", year: "numeric", timeZone: "America/Chicago" };
   const startLabel = start.toLocaleDateString("en-US", options);
   const endLabel = end.toLocaleDateString("en-US", options);
   return startLabel === endLabel ? startLabel : `${startLabel} – ${endLabel}`;

@@ -435,7 +435,7 @@
             <button class="drawer-tab is-active" data-drawer-tab="reserve">Reserve</button>
             <button class="drawer-tab" data-drawer-tab="coverage">Coverage<span id="coverage-badge" class="drawer-badge hidden">0</span></button>
             <button class="drawer-tab" data-drawer-tab="trades">Trades</button>
-            <button class="drawer-tab hidden" data-drawer-tab="callback" id="callback-drawer-tab">Callback</button>
+            <button class="drawer-tab hidden" data-drawer-tab="callback" id="callback-drawer-tab">Availability</button>
             <button class="drawer-tab" data-drawer-tab="queue">Queue</button>
             <button class="drawer-tab" data-drawer-tab="activity">Activity</button>
           </div>
@@ -469,7 +469,7 @@
             <section id="callback-supervisor-tools" class="panel callback-panel hidden">
                   <div class="panel-heading">
                     <div>
-                      <h2>Callback Availability</h2>
+                      <h2>Availability</h2>
                       <p class="helper-text">Set how far ahead members can submit general availability for callback. This does not change overtime shift sign-ups.</p>
                     </div>
                   </div>
@@ -488,6 +488,8 @@
                   <div class="template-push">
                     <label>Start date<input id="callback-candidate-start-date" type="date" /></label>
                     <label>End date<input id="callback-candidate-end-date" type="date" /></label>
+                    <label>Team<select id="callback-candidate-team"><option value="general">Overtime callback</option><option value="tifmas">TIFMAS</option><option value="emtf">EMTF</option><option value="rescue">RESCUE</option></select></label>
+                    <label>Purpose<select id="callback-candidate-purpose"><option value="">Any applicable purpose</option><option value="callback">Callback</option><option value="deployment">Deployment</option><option value="backfill">Backfill OT for a deployment</option></select></label>
                     <label>Required qualification
                       <select id="callback-candidate-cap"><option value="">Any qualified rider</option><option value="officer">Officer</option><option value="engineer">Driver/Engineer</option><option value="paramedic">Paramedic</option><option value="emt">EMT</option></select>
                     </label>
