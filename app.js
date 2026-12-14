@@ -3357,10 +3357,15 @@ function renderNotifications() {
         .slice()
         .reverse()
         .map((notification) => {
-          const channel = String(notification.channel || "email").toUpperCase();
+          const channel = String(notification.channel || "email").toUpperCase().replace("_", "-");
+          // No roster recipient: either a system email with an explicit address
+          // (the daily health digest) or a board activity note that goes nowhere.
           const recipient = notification.recipientId === state.currentUserId
-            ? "you" : (employeeById(notification.recipientId)?.name || "Unknown recipient");
-          const meta = [`To ${recipient}`, notification.createdBy && `from ${notification.createdBy}`,
+            ? "you"
+            : notification.recipientId
+              ? (employeeById(notification.recipientId)?.name || "Unknown recipient")
+              : (notification.recipientEmail || "");
+          const meta = [recipient ? `To ${recipient}` : "Board activity", notification.createdBy && `from ${notification.createdBy}`,
             channel, notificationTime(notification)]
             .filter(Boolean)
             .join(" • ");
@@ -8716,9 +8721,11 @@ function queueOvertimeNotice(fields) {
 
 // Legacy broadcast helper — no single addressee. Kept so existing call sites
 // keep working; prefer queueNotification() when there IS a recipient.
+// It has no addressee, so it is an in-app activity note: queuing it as email only
+// produced a "skipped" row on every send run.
 function createNotification(message, channel, createdBy) {
   return queueNotification({
-    channel: channel || "email",
+    channel: "in_app",
     subject: "",
     message,
     relatedKind: "",

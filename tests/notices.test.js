@@ -63,3 +63,29 @@ test("unmatched members see the empty state", () => {
   assert.match(result.html, /No notifications queued/);
   assert.doesNotMatch(result.html, /Own notice|Private notice/);
 });
+
+test("outbox names a digest's address and labels board notes instead of Unknown recipient", () => {
+  const run = setup();
+  const result = JSON.parse(run(`
+    state.currentRole = "supervisor";
+    state.currentUserId = "EMP-1";
+    state.employees = [];
+    dom["notification-center"] = {};
+    dom["notification-heading"] = {};
+    state.notifications = [
+      { recipientId: null, recipientEmail: "chief@example.test", channel: "email", message: "Digest", relatedKind: "digest" },
+      { recipientId: null, channel: "in_app", message: "Member assigned to E116." }
+    ];
+    renderNotifications();
+    JSON.stringify({ html: dom["notification-center"].innerHTML });
+  `));
+  assert.match(result.html, /To chief@example\.test/);
+  assert.match(result.html, /Board activity/);
+  assert.doesNotMatch(result.html, /Unknown recipient/);
+});
+
+test("board activity notes are queued in-app, not as email", () => {
+  const run = setup();
+  const channel = run(`state.notifications = []; createNotification("x moved", "email", "Chief").channel`);
+  assert.equal(channel, "in_app");
+});
