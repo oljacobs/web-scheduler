@@ -5075,6 +5075,16 @@ async function handlePublish() {
 
 
 
+// Look-ahead matches the longest template push (365 days) so a chief can see
+// every gap in the schedule that has actually been built.
+const COVERAGE_MAX_DAYS = 365;
+const COVERAGE_DEFAULT_DAYS = 14;
+function coverageLookAheadDays(raw) {
+  const n = Math.floor(Number(raw));
+  if (!Number.isFinite(n) || n < 1) return COVERAGE_DEFAULT_DAYS;
+  return Math.min(COVERAGE_MAX_DAYS, n);
+}
+
 // One list, two audiences. Supervisors see every gap with notify/award controls;
 // employees see only gaps they are CREDENTIALED for and can apply to or withdraw
 // from. Same data, so the two can never drift apart.
@@ -5082,7 +5092,11 @@ function renderCoveragePanel() {
   const listEl = dom["coverage-list"];
   if (!listEl) return;
   const isSupervisor = state.currentRole === "supervisor";
-  const days = Math.min(60, Math.max(1, Number(dom["coverage-days"]?.value) || 14));
+  const days = coverageLookAheadDays(dom["coverage-days"]?.value);
+  // Show the clamped value so the box never claims more than the list covers.
+  if (dom["coverage-days"] && dom["coverage-days"].value !== "" && Number(dom["coverage-days"].value) !== days) {
+    dom["coverage-days"].value = String(days);
+  }
   const me = state.currentUserId;
   const myShift = employeeById(me)?.shift || null;
 
