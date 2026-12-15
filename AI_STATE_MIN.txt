@@ -782,6 +782,9 @@ STILL NOT BUILT: escalation after 3-5 unanswered days (it is the only case where
 Overtime / coverage (drawer -> Coverage tab, ONE list for both roles):
 coverageGaps(startDate,days) -> every unfilled REQUIRED seat with the capability it needs, derived
   from the schedule (never typed in, so a post can't ask for the wrong qualification).
+Coverage "Look ahead (days)": coverageLookAheadDays() clamps to 1..COVERAGE_MAX_DAYS (365, same as
+  the template push max; was a silent 60 cap). Blank/invalid -> 14. The box is rewritten to the
+  clamped value so it never shows more days than the list covers.
 gapKey(unitId,date,role) identifies a gap; overtimePostForGap() finds its post.
 eligibleForGap(gap) = credentialed via seatAccepts + active + NOT already assigned that date
   (same-day double-booking is barred department-wide, at apply AND at award).
