@@ -61,15 +61,74 @@ test("items are grouped by Central date and multi-day events land on each day", 
 test("the grid starts on the right weekday, escapes text, and marks pending trades", () => {
   const { run } = setup();
   run(`Object.assign(CALENDAR_DATA, { key: "2026-12-01|2026-12-31", status: "ready", data: ${JSON.stringify(PAYLOAD)}, loadedAt: Date.now() })`);
+  run(`state.currentDate = "2026-12-05"`);
   const html = run(`renderEventsCalendar(getDateRange())`);
-  // Dec 1 2026 is a Tuesday: two blank cells for Sun and Mon.
-  assert.equal((html.match(/ec-day is-blank/g) || []).length, 2);
-  assert.equal((html.match(/data-nav-date=/g) || []).length, 31);
-  assert.match(html, /1000<\/span>/);
+  const grid = html.slice(html.indexOf('class="ec-grid"'), html.indexOf('class="ec-legend"'));
+  // Dec 1 2026 is a Tuesday: two blank cells for Sun and Mon, then one button per day.
+  assert.equal((grid.match(/ec-day is-blank/g) || []).length, 2);
+  assert.equal((grid.match(/data-cal-select=/g) || []).length, 31);
+  assert.match(html, /December 2026/);
+  // The selected day (the toolbar date) is pressed and fills the panel.
+  assert.match(grid, /is-selected[^"]*" data-cal-select="2026-12-05" aria-pressed="true"/);
+  const panel = html.slice(html.indexOf('class="ec-panel"'), html.indexOf('class="ec-agenda"'));
+  assert.match(panel, /Saturday, Dec 5/);
+  assert.match(panel, /1000<\/span>/);
+  assert.match(panel, /Station 115 open house/);
+  assert.match(panel, /Jones for Smith[\s\S]*Engine 115 · Approved/);
+  assert.match(panel, /3 Callback · 1 TIFMAS · 2 EMTF OT/);
+  assert.match(panel, /data-nav-date="2026-12-05"/);
   assert.match(html, /Holiday &lt;party&gt;/);
-  assert.match(html, /Jones for Smith · Engine 115/);
-  assert.match(html, /badge-warning">Pending<\/span>[\s\S]*Lee · open/);
+  // Dec 6 is in the next week: its open trade shows as a count on the grid.
+  assert.match(grid, /data-cal-select="2026-12-06"[\s\S]*?is-open" title="1 open trade"/);
   assert.match(html, /officers only/);
+});
+
+test("shift tour events are hidden; the A/B/C chip already says it", () => {
+  const { run } = setup();
+  const tours = ["A Tour", "B tour", " C Tour ", "A Shift Tour", "B-Tour"];
+  const keep = ["Tour of Station 115", "LT Post to Freefly Training", "Tour"];
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(${JSON.stringify(tours)}.map((subject) => isShiftTourEvent({ subject })))`)), tours.map(() => true));
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(${JSON.stringify(keep)}.map((subject) => isShiftTourEvent({ subject })))`)), keep.map(() => false));
+  const view = JSON.parse(run(`JSON.stringify(calendarDayView({ events: [{ subject: "A Tour" }, { subject: "EMS meeting" }], trades: [], availability: [] }))`));
+  assert.deepEqual(view.events.map((e) => e.subject), ["EMS meeting"]);
+});
+
+test("pending trades sort first and the filter narrows what a day shows", () => {
+  const { run } = setup();
+  const day = {
+    events: [{ subject: "Board meeting" }],
+    trades: [
+      { status: "approved", requester: "A One", coveredBy: "B Two" },
+      { status: "posted", requester: "C Three", coveredBy: "" },
+      { status: "accepted", requester: "D Four", coveredBy: "E Five" },
+    ],
+    availability: [{ key: "general", label: "Callback", count: 2 }],
+  };
+  const all = JSON.parse(run(`JSON.stringify(calendarDayView(${JSON.stringify(day)}))`));
+  assert.deepEqual(all.trades.map((t) => run(`calendarTradeState(${JSON.stringify(t)})`)), ["pending", "open", "approved"]);
+  const trades = JSON.parse(run(`JSON.stringify(calendarDayView(${JSON.stringify(day)}, "trades"))`));
+  assert.equal(trades.events.length, 0);
+  assert.equal(trades.availability.length, 0);
+  assert.equal(trades.trades.length, 3);
+  // The grid badges count every trade, so a pending one is never hidden behind "+N".
+  const badges = run(`calendarCountBadges(calendarDayView(${JSON.stringify(day)}))`);
+  assert.match(badges, /⏳ 1/);
+  assert.match(badges, /○ 1/);
+  assert.match(badges, /⇄ 1/);
+  assert.match(badges, /☎ 2/);
+});
+
+test("the phone agenda lists the selected week and dims days from another month", () => {
+  const { run } = setup();
+  run(`Object.assign(CALENDAR_DATA, { key: "2026-12-01|2026-12-31", status: "ready", data: ${JSON.stringify(PAYLOAD)}, loadedAt: Date.now() })`);
+  run(`state.currentDate = "2026-12-01"`);
+  const html = run(`renderEventsCalendar(getDateRange())`);
+  const agenda = html.slice(html.indexOf('class="ec-agenda"'));
+  // Week of Tue Dec 1 runs Sun Nov 29 to Sat Dec 5.
+  assert.equal((agenda.match(/data-cal-select=/g) || []).length, 7);
+  assert.equal((agenda.match(/is-other-month/g) || []).length, 2);
+  assert.equal((agenda.match(/class="ec-agenda-day/g) || []).length, 5);
+  assert.match(agenda, /Station 115 open house/);
 });
 
 test("it fetches the visible month once, then shows an error with a retry", async () => {
