@@ -34,6 +34,7 @@ const state = {
   callbackCandidates: [],
   callbackHistory: [],
   staffingReport: null,
+  accountabilityExceptionsOnly: false,
   callbackSpecificTime: false,
   // Reference data pushed down by the server (never sent back up). Empty in
   // Supabase/localStorage mode, which is why every reader guards on it.
@@ -308,7 +309,16 @@ function wireEvents() {
   dom["mandatory-apply-btn"]?.addEventListener("click", applyMandatoryImport);
   dom["save-callback-settings-btn"]?.addEventListener("click", saveCallbackSettings);
   dom["find-callback-candidates-btn"]?.addEventListener("click", findCallbackCandidates);
-  dom["load-snapshot-report-btn"]?.addEventListener("click", loadStaffingReport);
+  document.getElementById("acct-filters")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    loadStaffingReport();
+  });
+  document.querySelectorAll("[data-acct-range]").forEach((chip) => {
+    chip.addEventListener("click", () => applyAccountabilityPreset(chip.dataset.acctRange));
+  });
+  document.querySelectorAll("[data-acct-export]").forEach((btn) => {
+    btn.addEventListener("click", () => exportAccountabilityReport(btn.dataset.acctExport));
+  });
   dom["capture-snapshot-btn"]?.addEventListener("click", captureSelectedStaffingSnapshots);
   dom["callback-specific-time-toggle"]?.addEventListener("click", () => {
     state.callbackSpecificTime = !state.callbackSpecificTime;
@@ -374,6 +384,7 @@ function wireEvents() {
       state.activeAdminTab = btn.dataset.tab;
       dom.tabButtons.forEach((b) => b.classList.toggle("is-active", b.dataset.tab === state.activeAdminTab));
       dom.tabPanes.forEach((pane) => pane.classList.toggle("hidden", pane.dataset.tabId !== state.activeAdminTab));
+      syncAdminGridWidth();
       if (state.activeAdminTab === "accountability") loadStaffingReport();
       persistAppState("Admin tab switched");
     });
@@ -398,7 +409,14 @@ function initializeControls() {
   // Restore active tab
   dom.tabButtons.forEach((b) => b.classList.toggle("is-active", b.dataset.tab === state.activeAdminTab));
   dom.tabPanes.forEach((pane) => pane.classList.toggle("hidden", pane.dataset.tabId !== state.activeAdminTab));
+  syncAdminGridWidth();
   renderSurfaceState();
+}
+
+// Accountability is a wide report table; the Employee Editor beside it has
+// nothing to edit there, so that tab gets the full width.
+function syncAdminGridWidth() {
+  document.querySelector(".admin-grid")?.classList.toggle("is-wide", state.activeAdminTab === "accountability");
 }
 
 function seedEmployees() {
@@ -864,6 +882,55 @@ async function captureSelectedStaffingSnapshots() {
   }
 }
 
+const ACCOUNTABILITY_REASON_LABELS = {
+  unspecified: "Unspecified OT",
+  sick: "Sick-call coverage",
+  minimum_staffing: "Minimum staffing",
+  severe_weather: "Severe weather",
+  activation: "Operational activation",
+  training: "Training",
+  deployment: "Deployment backfill",
+  special_event: "Special-event backfill",
+  holdover: "Holdover / extended duty",
+  unclassified_legacy: "Legacy unclassified OT",
+};
+
+function formatAccountabilityDay(iso) {
+  return new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" })
+    .format(new Date(`${iso}T12:00:00Z`));
+}
+
+function formatHours(value) {
+  const n = Number(value || 0);
+  return Number.isInteger(n) ? String(n) : n.toFixed(1);
+}
+
+// Quick ranges for the Accountability filters. Shift days, so "today" is the
+// operational day from todayIso(), never the raw calendar date.
+function accountabilityPresetRange(preset, today = todayIso()) {
+  if (preset === "last14") return { start: addDays(today, -13), end: today };
+  if (preset === "month") return { start: startOfMonth(today), end: today };
+  if (preset === "lastmonth") {
+    const end = addDays(startOfMonth(today), -1);
+    return { start: startOfMonth(end), end };
+  }
+  return null;
+}
+
+function applyAccountabilityPreset(preset) {
+  const range = accountabilityPresetRange(preset);
+  if (!range) return;
+  if (dom["snapshot-report-start"]) dom["snapshot-report-start"].value = range.start;
+  if (dom["snapshot-report-end"]) dom["snapshot-report-end"].value = range.end;
+  loadStaffingReport();
+}
+
+function accountabilityStatus(row) {
+  if (row.minimumStaffingMet === false) return { key: "below", label: "Below minimum", badge: "badge-danger" };
+  if (row.minimumStaffingMet === true) return { key: "met", label: "Met", badge: "acct-badge-ok" };
+  return { key: "unrated", label: "Not rated", badge: "acct-badge-muted" };
+}
+
 function renderStaffingReport() {
   const message = dom["snapshot-report-message"];
   const summary = dom["snapshot-report-summary"];
@@ -871,45 +938,158 @@ function renderStaffingReport() {
   if (!message || !summary || !list) return;
   const report = state.staffingReport;
   if (!report) {
-    message.textContent = usesSchedulerApi() ? "Choose a date range to view captured schedule history." : "Accountability reports require the scheduler server connection.";
+    message.textContent = usesSchedulerApi() ? "Choose a date range and load the report." : "Accountability reports require the scheduler server connection.";
     summary.innerHTML = "";
     list.innerHTML = "";
     return;
   }
   const totals = report.totals || {};
-  const reasonLabels = {
-    unspecified: "Unspecified OT",
-    sick: "Sick-call coverage",
-    minimum_staffing: "Minimum staffing",
-    severe_weather: "Severe weather",
-    activation: "Operational activation",
-    training: "Training",
-    deployment: "Deployment backfill",
-    special_event: "Special-event backfill",
-    holdover: "Holdover / extended duty",
-    unclassified_legacy: "Legacy unclassified OT",
-  };
-  const overtimeBreakdown = Object.entries(totals.overtimeHoursByReason || {})
-    .filter(([, hours]) => Number(hours) > 0)
-    .map(([reason, hours]) => `<li><strong>${escapeHtml(reasonLabels[reason] || reason)}</strong><span>${Number(hours).toFixed(1)} hours</span></li>`)
-    .join("");
-  message.textContent = `Captured ${report.captureKind.replace("_", " ")} history from ${report.start} through ${report.end}.`;
+  const snapshots = report.snapshots || [];
+  const below = Number(totals.unitsBelowMinimum || 0);
+  const forced = Number(totals.forcedOvertimePosts || 0);
+  const kindLabel = { shift_end: "Shift-ended", nightly: "Nightly", published: "Saved" }[report.captureKind] || report.captureKind;
+  message.textContent = `${kindLabel} snapshots · ${formatAccountabilityDay(report.start)} through ${formatAccountabilityDay(report.end)}`;
   summary.innerHTML = `
-    <div class="summary-card"><span>Unit snapshots</span><strong>${totals.unitSnapshots || 0}</strong></div>
-    <div class="summary-card"><span>Below minimum</span><strong>${totals.unitsBelowMinimum || 0}</strong></div>
-    <div class="summary-card"><span>Overtime hours</span><strong>${Number(totals.overtimeHours || 0).toFixed(1)}</strong></div>
-    <div class="summary-card"><span>Forced posts</span><strong>${totals.forcedOvertimePosts || 0}</strong></div>`;
-  const rows = (report.snapshots || []).map((row) => `<article class="queue-item"><div class="unit-card-header"><div><strong>${escapeHtml(row.unitName)}</strong><p class="helper-text">${escapeHtml(row.shiftDate)} · ${row.requiredStaff == null ? "Minimum not configured" : `${row.staffedCount}/${row.requiredStaff} staffed`} · ${Number(row.overtimeHours || 0).toFixed(1)} OT hours</p></div><span class="badge ${row.minimumStaffingMet === false ? "badge-danger" : "badge-soft"}">${row.minimumStaffingMet === false ? "Below minimum" : row.minimumStaffingMet === true ? "Minimum met" : "Not rated"}</span></div></article>`).join("");
-  list.innerHTML = `${overtimeBreakdown ? `<article class="queue-item"><strong>Overtime by cause</strong><ul class="accountability-breakdown">${overtimeBreakdown}</ul></article>` : ""}${rows || "<p class=\"helper-text\">No captured snapshots match this range.</p>"}`;
+    <div class="acct-stat"><span>Unit-days recorded</span><strong>${totals.unitSnapshots || 0}</strong></div>
+    <div class="acct-stat${below ? " is-alert" : ""}"><span>Below minimum</span><strong>${below}</strong></div>
+    <div class="acct-stat"><span>Overtime hours</span><strong>${formatHours(totals.overtimeHours)}</strong></div>
+    <div class="acct-stat${forced ? " is-warn" : ""}"><span>Forced OT posts</span><strong>${forced}</strong></div>`;
+
+  const reasons = Object.entries(totals.overtimeHoursByReason || {})
+    .map(([reason, hours]) => [reason, Number(hours) || 0])
+    .filter(([, hours]) => hours > 0)
+    .sort((a, b) => b[1] - a[1]);
+  const maxReason = reasons.length ? reasons[0][1] : 0;
+  const causeHtml = reasons.length ? `
+    <section class="acct-card acct-causes" aria-label="Overtime by cause">
+      <h3>Overtime by cause</h3>
+      <ul class="accountability-breakdown">${reasons.map(([reason, hours]) => `
+        <li><span class="acct-cause-name">${escapeHtml(ACCOUNTABILITY_REASON_LABELS[reason] || reason)}</span>
+          <span class="acct-bar" aria-hidden="true"><span style="width:${Math.max(4, Math.round((hours / maxReason) * 100))}%"></span></span>
+          <span class="acct-cause-hours">${formatHours(hours)} h</span></li>`).join("")}
+      </ul>
+    </section>` : "";
+
+  if (!snapshots.length) {
+    list.innerHTML = `${causeHtml}<div class="acct-empty"><strong>No captured records in this range.</strong><p class="helper-text">Try another capture point, or record the schedule now from the section below.</p></div>`;
+    return;
+  }
+  const exceptionsOnly = Boolean(state.accountabilityExceptionsOnly);
+  const isException = (row) => row.minimumStaffingMet === false || Number(row.overtimeHours || 0) > 0 || Number(row.forcedOvertimePosts || 0) > 0;
+  const shown = exceptionsOnly ? snapshots.filter(isException) : snapshots;
+  const byDay = new Map();
+  shown.forEach((row) => {
+    if (!byDay.has(row.shiftDate)) byDay.set(row.shiftDate, []);
+    byDay.get(row.shiftDate).push(row);
+  });
+  const body = [...byDay.entries()].map(([day, rows]) => {
+    const dayBelow = rows.filter((row) => row.minimumStaffingMet === false).length;
+    const dayOt = rows.reduce((sum, row) => sum + Number(row.overtimeHours || 0), 0);
+    return `<tbody>
+      <tr class="acct-day"><th colspan="5" scope="rowgroup">${escapeHtml(formatAccountabilityDay(day))}
+        <span>${dayBelow ? `${dayBelow} below minimum · ` : ""}${formatHours(dayOt)} OT h</span></th></tr>
+      ${rows.map((row) => {
+        const st = accountabilityStatus(row);
+        const staffed = row.requiredStaff == null ? `${row.staffedCount}` : `${row.staffedCount}/${row.requiredStaff}`;
+        return `<tr class="acct-row is-${st.key}">
+          <td data-label="Unit"><strong>${escapeHtml(row.unitName)}</strong></td>
+          <td data-label="Staffed" class="num">${staffed}</td>
+          <td data-label="OT hours" class="num${Number(row.overtimeHours || 0) ? "" : " is-empty"}">${Number(row.overtimeHours || 0) ? formatHours(row.overtimeHours) : "—"}</td>
+          <td data-label="Forced" class="num${Number(row.forcedOvertimePosts || 0) ? "" : " is-empty"}">${Number(row.forcedOvertimePosts || 0) || "—"}</td>
+          <td data-label="Status"><span class="badge ${st.badge}">${st.label}</span></td>
+        </tr>`;
+      }).join("")}
+    </tbody>`;
+  }).join("");
+  const exceptionCount = snapshots.filter(isException).length;
+  list.innerHTML = `${causeHtml}
+    <section class="acct-card" aria-label="Unit-days">
+      <div class="acct-table-head">
+        <h3>Unit-days</h3>
+        <label class="acct-toggle"><input type="checkbox" id="acct-exceptions-only"${exceptionsOnly ? " checked" : ""} />
+          Only below minimum or overtime (${exceptionCount})</label>
+      </div>
+      ${shown.length ? `<div class="acct-table-wrap"><table class="acct-table">
+        <thead><tr><th scope="col">Unit</th><th scope="col" class="num">Staffed</th><th scope="col" class="num">OT hours</th><th scope="col" class="num">Forced</th><th scope="col">Minimum</th></tr></thead>
+        ${body}
+      </table></div>` : `<p class="helper-text">Every unit met minimum staffing with no overtime in this range.</p>`}
+    </section>`;
+  document.getElementById("acct-exceptions-only")?.addEventListener("change", (event) => {
+    state.accountabilityExceptionsOnly = event.target.checked;
+    renderStaffingReport();
+  });
+}
+
+function accountabilityRange() {
+  const start = dom["snapshot-report-start"]?.value || "";
+  const end = dom["snapshot-report-end"]?.value || "";
+  if (!start || !end || start > end) return null;
+  if (diffDays(start, end) > 366) return null;
+  return { start, end };
+}
+
+function payrollExportUrl(params) {
+  return `${window.APP_CONFIG.schedulerApiUrl.replace(/\/$/, "")}/api/scheduler/payroll/export/?${new URLSearchParams(params)}`;
+}
+
+async function exportAccountabilityReport(fileType) {
+  if (!usesSchedulerApi()) {
+    showToast("Exports need the server connection.", "error");
+    return;
+  }
+  const range = accountabilityRange();
+  if (!range) {
+    showToast("Choose a From date on or before the Through date, up to a year apart.", "error");
+    return;
+  }
+  const report = document.getElementById("acct-export-report")?.value || "summary";
+  const captureKind = dom["snapshot-report-kind"]?.value || "shift_end";
+  const buttons = [...document.querySelectorAll("[data-acct-export]")];
+  const clicked = buttons.find((b) => b.dataset.acctExport === fileType);
+  const original = clicked ? clicked.textContent : "";
+  buttons.forEach((b) => { b.disabled = true; });
+  if (clicked) clicked.textContent = "Preparing…";
+  try {
+    const response = await fetch(payrollExportUrl({ report, file: fileType, captureKind, ...range }), {
+      headers: await schedulerApiHeaders(),
+    });
+    if (!response.ok) {
+      let detail = "";
+      try { detail = (await response.json()).detail || ""; } catch (_) { /* not JSON */ }
+      throw new Error(detail || `Export failed with status ${response.status}`);
+    }
+    const blob = await response.blob();
+    const names = { summary: "hours-summary", detail: "hours-detail", accountability: "staffing-accountability" };
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `d7fr-${names[report] || report}-${range.start}-to-${range.end}.${fileType}`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    showToast("Export downloaded.", "success");
+  } catch (error) {
+    console.error("Payroll export failed", error);
+    showToast(error.message || "Export failed. Check the connection and try again.", "error");
+  } finally {
+    buttons.forEach((b) => { b.disabled = false; });
+    if (clicked) clicked.textContent = original;
+  }
 }
 
 async function loadStaffingReport() {
   if (!usesSchedulerApi() || state.currentRole !== "supervisor") return;
+  if (dom["snapshot-report-start"] && !dom["snapshot-report-start"].value) {
+    const range = accountabilityPresetRange("last14");
+    dom["snapshot-report-start"].value = range.start;
+    if (dom["snapshot-report-end"] && !dom["snapshot-report-end"].value) dom["snapshot-report-end"].value = range.end;
+  }
   const start = dom["snapshot-report-start"]?.value || todayIso();
   const end = dom["snapshot-report-end"]?.value || todayIso();
   const captureKind = dom["snapshot-report-kind"]?.value || "shift_end";
-  if (dom["snapshot-report-start"]) dom["snapshot-report-start"].value = start;
   if (dom["snapshot-report-end"]) dom["snapshot-report-end"].value = end;
+  const button = dom["load-snapshot-report-btn"];
+  if (button) button.disabled = true;
   try {
     const query = new URLSearchParams({ start, end, captureKind });
     const response = await fetch(`${staffingSnapshotApiUrl("report/")}?${query}`, { headers: await schedulerApiHeaders() });
@@ -919,6 +1099,8 @@ async function loadStaffingReport() {
   } catch (error) {
     state.staffingReport = null;
     showToast(error.message || "Could not load the accountability report.", "error");
+  } finally {
+    if (button) button.disabled = false;
   }
   renderStaffingReport();
 }
