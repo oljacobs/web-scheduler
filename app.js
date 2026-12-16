@@ -2235,21 +2235,18 @@ function renderEventsCalendar(dates) {
         ${calendarFilterHtml()}
       </div>
       <div class="ec-layout">
-        <div class="ec-month-grid">
-          ${calendarGridHtml(dates, views, selected, today)}
-          ${calendarLegendHtml()}
-        </div>
-        ${calendarDayPanelHtml(selected, views.get(selected), today)}
+        ${calendarGridHtml(dates, views, selected, today)}
+        ${calendarLegendHtml()}
       </div>
       ${calendarAgendaHtml(dates, views, selected, today)}
       <p class="helper-text">Events from events@d7fr.org${pendingNote} · shift tours are shown by the A/B/C chip</p>
     </div>`;
 }
 
-// ─── Calendar: month grid + day panel (desktop), week strip + agenda (phone) ──
-// Design review 2026-12-16, option B + C. The grid shows each day's first
-// event and counts; the panel beside it shows the selected day in full, so an
-// officer can check a month of trades without leaving it. Under 700px the grid
+// ─── Calendar: month grid (desktop), week strip + agenda (phone) ─────────────
+// Design review 2026-12-16, option A + C (the user chose A for desktop so each
+// day's items show without clicking). Each cell lists its items one line each
+// with "+N more"; clicking a day opens it on the board. Under 700px the grid
 // becomes a week strip and a day-by-day list (CSS picks which one shows).
 const CALENDAR_UI = { filter: "all" };
 const CALENDAR_FILTERS = [["all", "All"], ["events", "Events"], ["trades", "Trades"], ["availability", "Callback"]];
@@ -2292,9 +2289,9 @@ function calendarLongDate(date) {
   return new Intl.DateTimeFormat("en-US", { weekday: "long", month: "short", day: "numeric" }).format(new Date(`${date}T12:00:00`));
 }
 
-function calendarShiftChip(date, long = false) {
+function calendarShiftChip(date) {
   const shift = String(getShiftForDate(date) || "off");
-  const label = shift === "off" ? "Off" : long ? `${shift} shift on duty` : shift;
+  const label = shift === "off" ? "Off" : shift;
   return `<span class="shift-chip shift-${escapeHtml(shift.toLowerCase())}" title="${escapeHtml(shift === "off" ? "No platoon" : `${shift} shift on duty`)}">${escapeHtml(label)}</span>`;
 }
 
@@ -2303,17 +2300,21 @@ function calendarFilterHtml() {
     `<button type="button" class="ec-filter-btn${CALENDAR_UI.filter === key ? " is-active" : ""}" data-cal-filter="${key}" aria-pressed="${CALENDAR_UI.filter === key}">${label}</button>`).join("")}</div>`;
 }
 
-function calendarCountBadges(view) {
-  const counts = { approved: 0, pending: 0, open: 0 };
-  view.trades.forEach((trade) => { counts[calendarTradeState(trade)] += 1; });
-  const availability = view.availability.reduce((sum, a) => sum + a.count, 0);
-  const badges = [];
-  if (view.events.length > 1) badges.push(`<span class="ec-count is-event" title="${view.events.length} events">+${view.events.length - 1}</span>`);
-  if (counts.pending) badges.push(`<span class="ec-count is-pending" title="${counts.pending} pending trade${counts.pending === 1 ? "" : "s"}">⏳ ${counts.pending}</span>`);
-  if (counts.open) badges.push(`<span class="ec-count is-open" title="${counts.open} open trade${counts.open === 1 ? "" : "s"}">○ ${counts.open}</span>`);
-  if (counts.approved) badges.push(`<span class="ec-count is-trade" title="${counts.approved} approved trade${counts.approved === 1 ? "" : "s"}">⇄ ${counts.approved}</span>`);
-  if (availability) badges.push(`<span class="ec-count is-avail" title="${availability} signed up for callback">☎ ${availability}</span>`);
-  return badges.join("");
+// Cell items in priority order: trades waiting on someone first (so "+N more"
+// never hides a pending trade from an officer), then events, then approved
+// trades. Callback sign-ups get their own line at the foot of the cell.
+const CALENDAR_CELL_ITEMS = 4;
+
+function calendarCellItems(view) {
+  const waiting = view.trades.filter((t) => calendarTradeState(t) !== "approved");
+  const approved = view.trades.filter((t) => calendarTradeState(t) === "approved");
+  const tradeLine = (trade) => {
+    const tradeState = calendarTradeState(trade);
+    const icon = { approved: "⇄", pending: "⏳", open: "○" }[tradeState];
+    return `<span class="ec-line is-trade is-${tradeState}" title="${escapeHtml([calendarTradeLabel(trade), trade.unit, tradeState].filter(Boolean).join(" · "))}"><span class="ec-line-time" aria-hidden="true">${icon}</span><span class="ec-line-text">${escapeHtml(calendarTradeLabel(trade))}${trade.unit ? ` · ${escapeHtml(trade.unit)}` : ""}</span></span>`;
+  };
+  const eventLine = (event) => `<span class="ec-line is-event${event.allDay ? " is-allday" : ""}" title="${escapeHtml([event.subject, event.location].filter(Boolean).join(" · "))}"><span class="ec-line-time">${escapeHtml(calendarEventTime(event))}</span><span class="ec-line-text">${escapeHtml(event.subject)}</span></span>`;
+  return [...waiting.map(tradeLine), ...view.events.map(eventLine), ...approved.map(tradeLine)];
 }
 
 function calendarGridHtml(dates, views, selected, today) {
@@ -2321,14 +2322,19 @@ function calendarGridHtml(dates, views, selected, today) {
   const blanks = Array.from({ length: lead }, () => `<div class="ec-day is-blank" aria-hidden="true"></div>`).join("");
   const cells = dates.map((date) => {
     const view = views.get(date);
-    const first = view.events[0];
-    const firstTrade = !first && view.trades[0];
-    const summary = first ? first.subject : firstTrade ? calendarTradeLabel(firstTrade) : "";
+    const items = calendarCellItems(view);
+    const max = view.availability.length ? CALENDAR_CELL_ITEMS - 1 : CALENDAR_CELL_ITEMS;
+    // Show all when only one would be hidden: "+1 more" takes the same room.
+    const shown = items.length > max ? items.slice(0, max - 1) : items;
+    const more = items.length - shown.length;
+    const callback = view.availability.length
+      ? `<span class="ec-line is-avail"><span class="ec-line-time" aria-hidden="true">☎</span><span class="ec-line-text">${escapeHtml(view.availability.map((a) => `${a.label} ${a.count}`).join(" · "))}</span></span>` : "";
     const classes = `ec-day${date === today ? " is-today" : ""}${date === selected ? " is-selected" : ""}${date < today ? " is-past" : ""}`;
-    return `<button type="button" class="${classes}" data-cal-select="${date}" aria-pressed="${date === selected}" aria-label="${escapeHtml(formatDate(date))}">
-        <span class="ec-day-head"><span class="ec-num">${Number(date.slice(8))}</span>${calendarShiftChip(date)}</span>
-        ${summary ? `<span class="ec-first">${escapeHtml(summary)}</span>` : ""}
-        <span class="ec-counts">${calendarCountBadges(view)}</span>
+    return `<button type="button" class="${classes}" data-nav-date="${date}" aria-label="Open ${escapeHtml(formatDate(date))} on the board">
+        <span class="ec-day-head"><span class="ec-num">${Number(date.slice(8))}</span>${date === today ? `<span class="ec-today-tag">Today</span>` : ""}${calendarShiftChip(date)}</span>
+        ${shown.join("")}
+        ${more ? `<span class="ec-more">+${more} more</span>` : ""}
+        ${callback ? `<span class="ec-foot">${callback}</span>` : ""}
       </button>`;
   }).join("");
   const dow = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => `<div class="ec-dow">${d}</div>`).join("");
@@ -2337,11 +2343,11 @@ function calendarGridHtml(dates, views, selected, today) {
 
 function calendarLegendHtml() {
   return `<p class="ec-legend" aria-hidden="true">
-      <span class="ec-count is-event">+2</span> more events
-      <span class="ec-count is-pending">⏳</span> pending trade
-      <span class="ec-count is-open">○</span> open trade
-      <span class="ec-count is-trade">⇄</span> approved trade
-      <span class="ec-count is-avail">☎</span> callback sign-ups</p>`;
+      <span class="ec-key is-approved">⇄ Approved trade</span>
+      <span class="ec-key is-pending">⏳ Pending approval</span>
+      <span class="ec-key is-open">○ Open on the board</span>
+      <span class="ec-key is-avail">☎ Callback sign-ups</span>
+      <span>Click a day to open it on the board.</span></p>`;
 }
 
 function calendarEventItemHtml(event) {
@@ -2377,22 +2383,6 @@ function calendarDayItemsHtml(view) {
     ...(view.availability.length ? [calendarAvailabilityItemHtml(view.availability)] : []),
   ];
   return items.length ? `<ul class="ec-items">${items.join("")}</ul>` : `<p class="ec-empty">Nothing scheduled.</p>`;
-}
-
-function calendarDayPanelHtml(date, view, today) {
-  const section = (title, count, body) => count ? `<section class="ec-panel-section"><h4>${title} <span>${count}</span></h4><ul class="ec-items">${body}</ul></section>` : "";
-  const any = view.events.length || view.trades.length || view.availability.length;
-  return `<aside class="ec-panel" aria-label="${escapeHtml(formatDate(date))}">
-      <div class="ec-panel-head">
-        ${date === today ? `<span class="ec-today-tag">Today</span>` : ""}${calendarShiftChip(date, true)}
-      </div>
-      <h3 class="ec-panel-date">${escapeHtml(calendarLongDate(date))}</h3>
-      ${section("Events", view.events.length, view.events.map(calendarEventItemHtml).join(""))}
-      ${section("Trades", view.trades.length, view.trades.map(calendarTradeItemHtml).join(""))}
-      ${section("Callback", view.availability.reduce((s, a) => s + a.count, 0), view.availability.length ? calendarAvailabilityItemHtml(view.availability) : "")}
-      ${any ? "" : `<p class="ec-empty">Nothing scheduled.</p>`}
-      <button type="button" class="button ec-open-day" data-nav-date="${date}">Open ${escapeHtml(formatDate(date).replace(/, \d{4}$/, ""))} on the board →</button>
-    </aside>`;
 }
 
 // Phone: a week strip (the selected day's week) and that week's days as a

@@ -1,13 +1,14 @@
 web-scheduler quick preload (app.js)
 
-CALENDAR REDESIGN (2026-12-16, design review option B + C): view "calendar". renderEventsCalendar() keeps the
-fetch/loading/error flow, then draws: .ec-toolbar (month title + filter All/Events/Trades/Callback in CALENDAR_UI.filter),
-.ec-layout = compact month grid (each day is a <button data-cal-select>: number, platoon chip, first item, count badges)
-+ .ec-panel (selected day in full + "Open ... on the board" data-nav-date), and .ec-agenda (phone, <700px via CSS: Sunday-first
-week strip + that week's days as a list). Selected day = state.currentDate (toolbar arrows/Today move it).
-calendarDayView(day, filter) drops shift tours (isShiftTourEvent: "A Tour", "B shift tour") and sorts trades pending > open >
-approved; calendarTradeState: approved | pending (has partner) | open (no partner). Grid badges count EVERY trade, so a pending
-trade is never hidden. attachCalendarSelectEvents() wires day + filter buttons. Tests: tests/events-calendar.test.js.
+CALENDAR REDESIGN (2026-12-16, design review option A + C; the user chose A over B so each day's items show
+without clicking): view "calendar". renderEventsCalendar() keeps the fetch/loading/error flow, then draws .ec-toolbar
+(month title + filter All/Events/Trades/Callback in CALENDAR_UI.filter), .ec-layout = month grid where each day is a
+<button data-nav-date> (opens the Day board) listing calendarCellItems(view) one line each, "+N more" past
+CALENDAR_CELL_ITEMS (4, or 3 when a callback line shows), and .ec-agenda (phone, <700px via CSS: Sunday-first week strip of
+<button data-cal-select> that sets state.currentDate + that week's days as a list). calendarDayView(day, filter) drops shift
+tours (isShiftTourEvent: "A Tour", "B shift tour"); calendarTradeState: approved | pending (has partner) | open (no partner).
+Cell order: pending/open trades, events, approved trades, so "+N more" never hides a pending trade.
+attachCalendarSelectEvents() wires strip days + filter buttons. Tests: tests/events-calendar.test.js.
 
 TRADES SPLIT (2026-12-12): the Trades drawer has two separate forms. "Ask a coworker"
 (#trade-direct-shift, #trade-direct-partner, #trade-direct-notes, #trade-direct-btn -> sendDirectTrade,
