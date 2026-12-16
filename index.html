@@ -174,29 +174,64 @@
                   <button class="tab-button hidden" data-tab="mandatory">Mandatory</button>
                 </div>
 
-                <div class="tab-pane hidden" data-tab-id="accountability">
+                <div class="tab-pane hidden acct" data-tab-id="accountability">
                   <div class="panel-heading">
                     <div>
                       <h2>Staffing Accountability</h2>
-                      <p class="helper-text">Reports use captured schedule history. Capture records the schedule as it is now and never overwrites an existing record of the same type.</p>
+                      <p class="helper-text">Minimum staffing and overtime from captured schedule history, plus hours exports for payroll.</p>
                     </div>
                   </div>
-                  <div class="template-controls">
-                    <label>Start date<input id="snapshot-report-start" type="date" /></label>
-                    <label>End date<input id="snapshot-report-end" type="date" /></label>
-                    <label>Capture point
-                      <select id="snapshot-report-kind">
-                        <option value="shift_end">Shift ended</option>
-                        <option value="nightly">Nightly</option>
-                        <option value="published">Saved</option>
-                      </select>
-                    </label>
-                    <button id="load-snapshot-report-btn" class="button button-primary">Load report</button>
-                    <button id="capture-snapshot-btn" class="button button-secondary">Capture current schedule</button>
-                  </div>
-                  <p id="snapshot-report-message" class="helper-text"></p>
-                  <div id="snapshot-report-summary" class="summary-grid"></div>
-                  <div id="snapshot-report-list" class="stack-list"></div>
+
+                  <form id="acct-filters" class="acct-filters" aria-label="Report period">
+                    <div class="acct-presets" role="group" aria-label="Quick ranges">
+                      <button type="button" class="acct-chip" data-acct-range="last14">Last 14 days</button>
+                      <button type="button" class="acct-chip" data-acct-range="month">This month</button>
+                      <button type="button" class="acct-chip" data-acct-range="lastmonth">Last month</button>
+                    </div>
+                    <div class="acct-filter-row">
+                      <label>From<input id="snapshot-report-start" type="date" required /></label>
+                      <label>Through<input id="snapshot-report-end" type="date" required /></label>
+                      <label>Capture point
+                        <select id="snapshot-report-kind">
+                          <option value="shift_end">Shift ended</option>
+                          <option value="nightly">Nightly</option>
+                          <option value="published">Saved</option>
+                        </select>
+                      </label>
+                      <button id="load-snapshot-report-btn" type="submit" class="button button-primary">Load report</button>
+                    </div>
+                  </form>
+
+                  <section class="acct-export" aria-labelledby="acct-export-title">
+                    <div class="acct-export-copy">
+                      <h3 id="acct-export-title">Export for payroll</h3>
+                      <p class="helper-text">Uses the dates above. Compare these hours with Paycom hours paid. Every export is recorded in the audit log.</p>
+                    </div>
+                    <div class="acct-export-controls">
+                      <label>Report
+                        <select id="acct-export-report">
+                          <option value="summary">Hours by employee</option>
+                          <option value="detail">Every scheduled shift</option>
+                          <option value="accountability">Staffing accountability</option>
+                        </select>
+                      </label>
+                      <div class="acct-export-buttons" role="group" aria-label="Download as">
+                        <button type="button" class="button button-secondary" data-acct-export="csv">CSV</button>
+                        <button type="button" class="button button-secondary" data-acct-export="xlsx">Excel</button>
+                        <button type="button" class="button button-secondary" data-acct-export="pdf">PDF</button>
+                      </div>
+                    </div>
+                  </section>
+
+                  <p id="snapshot-report-message" class="helper-text acct-message" role="status"></p>
+                  <div id="snapshot-report-summary" class="acct-stats"></div>
+                  <div id="snapshot-report-list" class="acct-results"></div>
+
+                  <details class="acct-capture">
+                    <summary>Record the schedule now</summary>
+                    <p class="helper-text">Capture saves the schedule as it stands for every day in the range above (up to 31 days). It never overwrites a record of the same capture point that already exists.</p>
+                    <button id="capture-snapshot-btn" type="button" class="button button-secondary">Capture current schedule</button>
+                  </details>
                 </div>
 
                 <div class="tab-pane" data-tab-id="employees">

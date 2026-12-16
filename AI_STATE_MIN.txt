@@ -1,5 +1,15 @@
 web-scheduler quick preload (app.js)
 
+ACCOUNTABILITY REWORK + PAYROLL EXPORT (2026-12-16): Admin -> Accountability is a form (#acct-filters,
+submit -> loadStaffingReport) with quick ranges (data-acct-range: last14|month|lastmonth via
+accountabilityPresetRange, shift days from todayIso), an "Export for payroll" strip (#acct-export-report
+summary|detail|accountability + data-acct-export csv|xlsx|pdf -> exportAccountabilityReport -> GET
+/api/scheduler/payroll/export/?report=&file=&start=&end=&captureKind=; param is "file", never "format",
+which DRF reserves), four .acct-stat cards, OT-by-cause bars, and ONE table grouped by shift day
+(.acct-table; only below-minimum rows are colored; state.accountabilityExceptionsOnly filter). Capture
+moved into <details class="acct-capture">. .admin-grid.is-wide (syncAdminGridWidth) hides the Employee
+Editor column on that tab. Phone: rows become two-line flex rows. Tests: tests/accountability.test.js.
+
 TRADES SPLIT (2026-12-12): the Trades drawer has two separate forms. "Ask a coworker"
 (#trade-direct-shift, #trade-direct-partner, #trade-direct-notes, #trade-direct-btn -> sendDirectTrade,
 POST /api/scheduler/direct-trades/) and "Post to the trade board" (#trade-post-shift, #trade-post-notes,
