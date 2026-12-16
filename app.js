@@ -1503,7 +1503,7 @@ function renderSchedule() {
   const range = getDateRange();
   const viewLabels = { day: "Daily Schedule", week: "Weekly Schedule",
     month: "Monthly Schedule", worksheet: "Daily Worksheet", admin: "Admin & Light Duty",
-    calendar: "Events & Trades" };
+    calendar: "Calendar" };
   dom["schedule-title"].textContent = viewLabels[state.currentView] || "Schedule View";
   dom["schedule-subtitle"].textContent = `${formatDate(range[0])}${range.length > 1 ? ` through ${formatDate(range[range.length - 1])}` : ""}`;
 
@@ -1540,6 +1540,7 @@ function renderSchedule() {
   attachCalendarNavEvents();
   attachMonthModeEvents(dom["schedule-container"]);
   attachCalendarRetryEvents(dom["schedule-container"]);
+  attachCalendarSelectEvents(dom["schedule-container"]);
   attachWorksheetEvents(dom["schedule-container"]);
   attachUnitServiceEvents(dom["schedule-container"]);
   if (BOARD_MOVE.source && BOARD_MOVE.mode === "tap") {
@@ -2404,43 +2405,211 @@ function renderEventsCalendar(dates) {
 
   const today = todayIso();
   const byDate = calendarItemsByDate(CALENDAR_DATA.data, dates);
-  const lead = new Date(`${start}T12:00:00`).getDay();
-  const blanks = Array.from({ length: lead }, () => `<div class="ec-day is-blank" aria-hidden="true"></div>`).join("");
-  const cells = dates.map((date) => {
-    const day = byDate.get(date);
-    const shift = getShiftForDate(date);
-    const events = day.events.map((event) => `
-      <li class="ec-event"${event.location ? ` title="${escapeHtml(event.location)}"` : ""}>
-        <span class="ec-time">${escapeHtml(calendarEventTime(event))}</span>
-        ${event.link ? `<a href="${escapeHtml(event.link)}" target="_blank" rel="noopener">${escapeHtml(event.subject)}</a>` : escapeHtml(event.subject)}
-      </li>`).join("");
-    const trades = day.trades.map((trade) => {
-      const pending = trade.status !== "approved";
-      const who = trade.coveredBy ? `${lastName(trade.coveredBy)} for ${lastName(trade.requester)}` : `${lastName(trade.requester)} · open`;
-      return `<li class="ec-trade${pending ? " is-pending" : ""}">
-        <span class="badge ${pending ? "badge-warning" : "badge-soft"}">${pending ? "Pending" : "Trade"}</span>
-        ${escapeHtml(who)}${trade.unit ? ` · ${escapeHtml(trade.unit)}` : ""}</li>`;
-    }).join("");
-    const avail = day.availability.map((a) =>
-      `<span class="ec-avail" title="${a.count} available">${escapeHtml(a.label)} ${a.count}</span>`).join("");
-    const classes = `ec-day${date === today ? " is-today" : ""}${date === state.currentDate ? " is-selected" : ""}`;
-    return `<div class="${classes}">
-        <div class="ec-day-head">
-          <button type="button" data-nav-date="${date}" aria-label="Open ${formatDate(date)}">${Number(date.slice(8))}</button>
-          <span class="shift-chip shift-${escapeHtml(String(shift).toLowerCase())}">${shift === "off" ? "·" : escapeHtml(shift)}</span>
-        </div>
-        ${events ? `<ul class="ec-list">${events}</ul>` : ""}
-        ${trades ? `<ul class="ec-list">${trades}</ul>` : ""}
-        ${avail ? `<div class="ec-avails">${avail}</div>` : ""}
-      </div>`;
-  }).join("");
-  const dow = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => `<div class="ec-dow">${d}</div>`).join("");
+  // The selected day is the toolbar date, so the arrows, Today and the date
+  // picker all move it. Outside the shown month it falls back to the 1st.
+  const selected = byDate.has(state.currentDate) ? state.currentDate : start;
+  const views = new Map(dates.map((date) => [date, calendarDayView(byDate.get(date), CALENDAR_UI.filter)]));
   const pendingNote = CALENDAR_DATA.data?.pendingTradesShown ? " · pending trades shown to officers only" : "";
   return `
     <div class="events-calendar">
-      <div class="ec-grid">${dow}${blanks}${cells}</div>
-      <p class="helper-text">Events from events@d7fr.org${pendingNote} · tap a date to open that day</p>
+      <div class="ec-toolbar">
+        <h3 class="ec-month">${escapeHtml(calendarMonthLabel(start))}</h3>
+        ${calendarFilterHtml()}
+      </div>
+      <div class="ec-layout">
+        ${calendarGridHtml(dates, views, selected, today)}
+        ${calendarLegendHtml()}
+      </div>
+      ${calendarAgendaHtml(dates, views, selected, today)}
+      <p class="helper-text">Events from events@d7fr.org${pendingNote} · shift tours are shown by the A/B/C chip</p>
     </div>`;
+}
+
+// ─── Calendar: month grid (desktop), week strip + agenda (phone) ─────────────
+// Design review 2026-12-16, option A + C (the user chose A for desktop so each
+// day's items show without clicking). Each cell lists its items one line each
+// with "+N more"; clicking a day opens it on the board. Under 700px the grid
+// becomes a week strip and a day-by-day list (CSS picks which one shows).
+const CALENDAR_UI = { filter: "all" };
+const CALENDAR_FILTERS = [["all", "All"], ["events", "Events"], ["trades", "Trades"], ["availability", "Callback"]];
+
+// "A Tour", "B shift tour"...: the events mailbox repeats the platoon on duty as
+// an all-day event every day. The A/B/C chip already says it, so these were
+// almost half of everything the month showed (31 of 66 in Dec 2026).
+function isShiftTourEvent(event) {
+  return /^\s*[abc][\s-]*(shift\s*)?tour\s*$/i.test(String(event?.subject || ""));
+}
+
+// "approved" | "pending" (a partner accepted, waiting on an officer) | "open"
+// (posted to the board, nobody has taken it).
+function calendarTradeState(trade) {
+  if (trade.status === "approved") return "approved";
+  return trade.coveredBy ? "pending" : "open";
+}
+
+function calendarTradeLabel(trade) {
+  return trade.coveredBy ? `${lastName(trade.coveredBy)} for ${lastName(trade.requester)}` : `${lastName(trade.requester)} · open`;
+}
+
+// One day's items after the tour rule and the filter. Pending trades sort first
+// so an officer's eye lands on what needs approving.
+function calendarDayView(day, filter = "all") {
+  const show = (kind) => filter === "all" || filter === kind;
+  const order = { pending: 0, open: 1, approved: 2 };
+  return {
+    events: show("events") ? (day?.events || []).filter((event) => !isShiftTourEvent(event)) : [],
+    trades: show("trades") ? [...(day?.trades || [])].sort((a, b) => order[calendarTradeState(a)] - order[calendarTradeState(b)]) : [],
+    availability: show("availability") ? day?.availability || [] : [],
+  };
+}
+
+function calendarMonthLabel(date) {
+  return new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric" }).format(new Date(`${date}T12:00:00`));
+}
+
+function calendarLongDate(date) {
+  return new Intl.DateTimeFormat("en-US", { weekday: "long", month: "short", day: "numeric" }).format(new Date(`${date}T12:00:00`));
+}
+
+function calendarShiftChip(date) {
+  const shift = String(getShiftForDate(date) || "off");
+  const label = shift === "off" ? "Off" : shift;
+  return `<span class="shift-chip shift-${escapeHtml(shift.toLowerCase())}" title="${escapeHtml(shift === "off" ? "No platoon" : `${shift} shift on duty`)}">${escapeHtml(label)}</span>`;
+}
+
+function calendarFilterHtml() {
+  return `<div class="ec-filter" role="group" aria-label="Show on the calendar">${CALENDAR_FILTERS.map(([key, label]) =>
+    `<button type="button" class="ec-filter-btn${CALENDAR_UI.filter === key ? " is-active" : ""}" data-cal-filter="${key}" aria-pressed="${CALENDAR_UI.filter === key}">${label}</button>`).join("")}</div>`;
+}
+
+// Cell items in priority order: trades waiting on someone first (so "+N more"
+// never hides a pending trade from an officer), then events, then approved
+// trades. Callback sign-ups get their own line at the foot of the cell.
+const CALENDAR_CELL_ITEMS = 4;
+
+function calendarCellItems(view) {
+  const waiting = view.trades.filter((t) => calendarTradeState(t) !== "approved");
+  const approved = view.trades.filter((t) => calendarTradeState(t) === "approved");
+  const tradeLine = (trade) => {
+    const tradeState = calendarTradeState(trade);
+    const icon = { approved: "⇄", pending: "⏳", open: "○" }[tradeState];
+    return `<span class="ec-line is-trade is-${tradeState}" title="${escapeHtml([calendarTradeLabel(trade), trade.unit, tradeState].filter(Boolean).join(" · "))}"><span class="ec-line-time" aria-hidden="true">${icon}</span><span class="ec-line-text">${escapeHtml(calendarTradeLabel(trade))}${trade.unit ? ` · ${escapeHtml(trade.unit)}` : ""}</span></span>`;
+  };
+  const eventLine = (event) => `<span class="ec-line is-event${event.allDay ? " is-allday" : ""}" title="${escapeHtml([event.subject, event.location].filter(Boolean).join(" · "))}"><span class="ec-line-time">${escapeHtml(calendarEventTime(event))}</span><span class="ec-line-text">${escapeHtml(event.subject)}</span></span>`;
+  return [...waiting.map(tradeLine), ...view.events.map(eventLine), ...approved.map(tradeLine)];
+}
+
+function calendarGridHtml(dates, views, selected, today) {
+  const lead = new Date(`${dates[0]}T12:00:00`).getDay();
+  const blanks = Array.from({ length: lead }, () => `<div class="ec-day is-blank" aria-hidden="true"></div>`).join("");
+  const cells = dates.map((date) => {
+    const view = views.get(date);
+    const items = calendarCellItems(view);
+    const max = view.availability.length ? CALENDAR_CELL_ITEMS - 1 : CALENDAR_CELL_ITEMS;
+    // Show all when only one would be hidden: "+1 more" takes the same room.
+    const shown = items.length > max ? items.slice(0, max - 1) : items;
+    const more = items.length - shown.length;
+    const callback = view.availability.length
+      ? `<span class="ec-line is-avail"><span class="ec-line-time" aria-hidden="true">☎</span><span class="ec-line-text">${escapeHtml(view.availability.map((a) => `${a.label} ${a.count}`).join(" · "))}</span></span>` : "";
+    const classes = `ec-day${date === today ? " is-today" : ""}${date === selected ? " is-selected" : ""}${date < today ? " is-past" : ""}`;
+    return `<button type="button" class="${classes}" data-nav-date="${date}" aria-label="Open ${escapeHtml(formatDate(date))} on the board">
+        <span class="ec-day-head"><span class="ec-num">${Number(date.slice(8))}</span>${date === today ? `<span class="ec-today-tag">Today</span>` : ""}${calendarShiftChip(date)}</span>
+        ${shown.join("")}
+        ${more ? `<span class="ec-more">+${more} more</span>` : ""}
+        ${callback ? `<span class="ec-foot">${callback}</span>` : ""}
+      </button>`;
+  }).join("");
+  const dow = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => `<div class="ec-dow">${d}</div>`).join("");
+  return `<div class="ec-grid">${dow}${blanks}${cells}</div>`;
+}
+
+function calendarLegendHtml() {
+  return `<p class="ec-legend" aria-hidden="true">
+      <span class="ec-key is-approved">⇄ Approved trade</span>
+      <span class="ec-key is-pending">⏳ Pending approval</span>
+      <span class="ec-key is-open">○ Open on the board</span>
+      <span class="ec-key is-avail">☎ Callback sign-ups</span>
+      <span>Click a day to open it on the board.</span></p>`;
+}
+
+function calendarEventItemHtml(event) {
+  const title = event.link ? `<a href="${escapeHtml(event.link)}" target="_blank" rel="noopener">${escapeHtml(event.subject)}</a>` : escapeHtml(event.subject);
+  return `<li class="ec-item is-event${event.allDay ? " is-allday" : ""}">
+      <span class="ec-item-time">${escapeHtml(calendarEventTime(event))}</span>
+      <span class="ec-item-body"><span class="ec-item-title">${title}</span>${event.location ? `<span class="ec-item-sub">${escapeHtml(event.location)}</span>` : ""}</span>
+    </li>`;
+}
+
+function calendarTradeItemHtml(trade) {
+  const tradeState = calendarTradeState(trade);
+  const word = { approved: "Approved", pending: "Pending approval", open: "Open on the trade board" }[tradeState];
+  const sub = [trade.unit, trade.role, word].filter(Boolean).join(" · ");
+  return `<li class="ec-item is-trade is-${tradeState}">
+      <span class="ec-item-time" aria-hidden="true">${{ approved: "⇄", pending: "⏳", open: "○" }[tradeState]}</span>
+      <span class="ec-item-body"><span class="ec-item-title">${escapeHtml(calendarTradeLabel(trade))}</span><span class="ec-item-sub">${escapeHtml(sub)}</span></span>
+    </li>`;
+}
+
+function calendarAvailabilityItemHtml(list) {
+  const total = list.reduce((sum, a) => sum + a.count, 0);
+  return `<li class="ec-item is-avail">
+      <span class="ec-item-time" aria-hidden="true">☎</span>
+      <span class="ec-item-body"><span class="ec-item-title">${total} signed up for callback</span><span class="ec-item-sub">${escapeHtml(list.map((a) => `${a.count} ${a.label}`).join(" · "))}</span></span>
+    </li>`;
+}
+
+function calendarDayItemsHtml(view) {
+  const items = [
+    ...view.events.map(calendarEventItemHtml),
+    ...view.trades.map(calendarTradeItemHtml),
+    ...(view.availability.length ? [calendarAvailabilityItemHtml(view.availability)] : []),
+  ];
+  return items.length ? `<ul class="ec-items">${items.join("")}</ul>` : `<p class="ec-empty">Nothing scheduled.</p>`;
+}
+
+// Phone: a week strip (the selected day's week) and that week's days as a
+// list. Days of the week that fall in another month are dimmed and, when
+// tapped, move the calendar to that month.
+function calendarAgendaHtml(dates, views, selected, today) {
+  // Sunday-first, like the month grid (startOfWeek() is Monday-first).
+  const sunday = addDays(selected, -new Date(`${selected}T12:00:00`).getDay());
+  const week = Array.from({ length: 7 }, (_, i) => addDays(sunday, i));
+  const strip = week.map((date) => {
+    const view = views.get(date);
+    const dots = view ? [view.events.length && "is-event", view.trades.length && "is-trade", view.availability.length && "is-avail"].filter(Boolean) : [];
+    const classes = `ec-strip-day${date === selected ? " is-selected" : ""}${date === today ? " is-today" : ""}${view ? "" : " is-other-month"}`;
+    return `<button type="button" class="${classes}" data-cal-select="${date}" aria-pressed="${date === selected}" aria-label="${escapeHtml(formatDate(date))}">
+        <span class="ec-strip-dow">${"SMTWTFS"[new Date(`${date}T12:00:00`).getDay()]}</span>
+        <span class="ec-strip-num">${Number(date.slice(8))}</span>
+        ${calendarShiftChip(date)}
+        <span class="ec-dots">${dots.map((d) => `<i class="${d}"></i>`).join("")}</span>
+      </button>`;
+  }).join("");
+  const days = week.filter((date) => views.has(date)).map((date) => `
+      <section class="ec-agenda-day${date === selected ? " is-selected" : ""}">
+        <h4>${date === today ? "Today · " : ""}${escapeHtml(formatDate(date).replace(/, \d{4}$/, ""))} ${calendarShiftChip(date)}
+          <button type="button" class="ec-agenda-open" data-nav-date="${date}">Open day ›</button></h4>
+        ${calendarDayItemsHtml(views.get(date))}
+      </section>`).join("");
+  return `<div class="ec-agenda">
+      <div class="ec-strip">${strip}</div>
+      ${days}
+    </div>`;
+}
+
+function attachCalendarSelectEvents(root) {
+  root?.querySelectorAll("[data-cal-select]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.currentDate = button.dataset.calSelect;
+      render();
+    });
+  });
+  root?.querySelectorAll("[data-cal-filter]").forEach((button) => {
+    button.addEventListener("click", () => {
+      CALENDAR_UI.filter = button.dataset.calFilter;
+      render();
+    });
+  });
 }
 
 function attachCalendarRetryEvents(root) {
