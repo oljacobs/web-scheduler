@@ -87,3 +87,19 @@ test("report table filters by shift, escapes names, and lists counted units", ()
   assert.doesNotMatch(b, /Pat/);
   assert.match(b, /Riley/);
 });
+
+test("signing in loads the balance once identity is set (regression: chips never appeared)", async () => {
+  const run = setup();
+  run(`
+    var calls = [];
+    usesSchedulerApi = () => true;
+    schedulerApiHeaders = async () => ({});
+    fetchGraphProfile = async () => ({ displayName: "Oren", mail: "o@d7fr.org", id: "x", jobTitle: "Batt. Chief" });
+    syncEmployeeFromEntraProfile = () => ({ id: "B1", title: "Batt. Chief", isSupervisor: true });
+    baselineDisplayedSeatRoles = () => 0;
+    fetch = async (url) => { calls.push(String(url)); return { ok: true, json: async () => ({ scope: "all", rows: [] }) }; };
+  `);
+  await run(`setAuthFromToken("t", { name: "Oren", username: "o@d7fr.org" })`);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(run(`calls.some((u) => u.includes("/rotation-balance/"))`));
+});

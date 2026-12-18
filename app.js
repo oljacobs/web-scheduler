@@ -637,8 +637,10 @@ async function loadRemoteStateAfterAuth() {
     }
     await loadCallbackSettings();
     await loadCallbackAvailability();
-    // Not awaited: the chips and self-view fill in when it lands; the board never waits on it.
-    loadRotationBalance();
+    // A refresh after sign-in (edits, callback accepts) re-reads the balance too. The
+    // FIRST load happens in setAuthFromToken: on sign-in this function runs BEFORE
+    // identity is set, so isAuthenticated is still false here.
+    if (state.isAuthenticated) loadRotationBalance();
   } catch (error) {
     console.error("Post-sign-in load failed", error);
     setPersistenceStatus("Server unavailable — try refreshing", "warning");
@@ -5561,6 +5563,8 @@ async function setAuthFromToken(accessToken, account) {
   state.loginRole = employee.isSupervisor ? "supervisor" : "employee";
   state.currentRole = state.loginRole;
   state.isAuthenticated = true;
+  // Not awaited: the Day view chips and self-view fill in when it lands; sign-in never waits on it.
+  loadRotationBalance();
   if (usesSchedulerApi() && state.currentRole === "supervisor") {
     const recorded = baselineDisplayedSeatRoles();
     if (recorded) {
