@@ -1156,16 +1156,72 @@ function rotationRowFor(employeeId, data = state.rotationBalance) {
   return (data?.rows || []).find((row) => row.employeeId === employeeId) || null;
 }
 
-// Small "Medic 64%" chip next to a paramedic's name on the Day view seat cards and
-// in template pickers. Officers only. Shown from the first worked hour of the
-// fiscal year; nothing for someone with no hours yet.
-function rotationChipHtml(employeeId) {
-  if (state.currentRole !== "supervisor" || state.rotationBalance?.scope !== "all") return "";
+// Same bands as the server (scheduler/rotation_balance.py band_for).
+function rotationBandFor(medic, other) {
+  const total = medic + other;
+  if (total <= 0) return "no_hours";
+  const share = medic / total;
+  if (share >= 0.4 && share <= 0.6) return "balanced";
+  if (share >= 0.3 && share <= 0.7) return "drifting";
+  return "out_of_balance";
+}
+
+// Matches the server: medic side = print category Medical (falling back to the
+// unit type when the server sent no category).
+function rotationIsMedicUnit(unit) {
+  if (!unit) return false;
+  if (unit.printCategory || unit.printCategoryEffective) return printCategoryOf(unit) === "medical";
+  return unit.type === "Medic";
+}
+
+// Hours on the BOARD from the server's scheduledFrom day through `date`, for one
+// person. The server counts worked days before scheduledFrom; the board is the
+// truth from there on, including moves not yet saved, so a look-ahead day's chip
+// reflects where everyone is placed through that day.
+function rotationBoardHours(employeeId, date, data = state.rotationBalance) {
+  const out = { medic: 0, other: 0 };
+  const from = data?.scheduledFrom;
+  if (!from || !date || date < from) return out;
+  const last = data.end && data.end < date ? data.end : date;
+  for (let d = from, guard = 0; d <= last && guard < 400; d = addDays(d, 1), guard += 1) {
+    const byUnit = state.assignments?.[d] || {};
+    Object.entries(byUnit).forEach(([unitId, people]) => {
+      const unit = unitById(unitId);
+      if (!unit || isAdminUnit(unit) || isSpecialAssignment(unit)) return;
+      (people || []).forEach((p) => {
+        if (!p || p.id !== employeeId || p._off) return;
+        const blk = blockOf(p, unitTourMinutes(unit));
+        const hours = Math.max(0, blk.end - blk.start) / 60;
+        if (rotationIsMedicUnit(unit)) out.medic += hours;
+        else out.other += hours;
+      });
+    });
+  }
+  return out;
+}
+
+// Worked hours (server) + board placements through `date`. Null if not in the rotation.
+function rotationProjection(employeeId, date) {
   const row = rotationRowFor(employeeId);
-  const pct = rotationSharePct(row);
-  if (!row || pct == null) return "";
-  const band = ROTATION_BANDS[row.band] || ROTATION_BANDS.no_hours;
-  const title = `FY${fiscalYearFor(state.rotationBalance.start)} so far: ${row.medicHours}h on a medic, ${row.otherHours}h on other units (${band.label.toLowerCase()})`;
+  if (!row) return null;
+  const board = rotationBoardHours(employeeId, date);
+  const medic = row.medicHours + board.medic;
+  const other = row.otherHours + board.other;
+  const total = medic + other;
+  return { medic, other, share: total ? medic / total : null, band: rotationBandFor(medic, other) };
+}
+
+// Small "Medic 64%" chip next to a paramedic's name on the Day view seat cards.
+// Officers only. Counts worked shifts plus everything placed on the board through
+// the day being viewed, so it follows moves and look-ahead days. Nothing for
+// someone with no hours yet.
+function rotationChipHtml(employeeId, date) {
+  if (state.currentRole !== "supervisor" || state.rotationBalance?.scope !== "all") return "";
+  const p = rotationProjection(employeeId, date || todayIso());
+  if (!p || p.share == null) return "";
+  const pct = Math.round(p.share * 100);
+  const band = ROTATION_BANDS[p.band] || ROTATION_BANDS.no_hours;
+  const title = `Through ${formatDate(date || todayIso())}, counting since ${formatDate(state.rotationBalance.countedFrom || state.rotationBalance.start)}: ${p.medic.toFixed(0)}h on a medic, ${p.other.toFixed(0)}h on other units (${band.label.toLowerCase()})`;
   return ` <span class="badge rotation-chip ${band.cls}" title="${escapeHtml(title)}">Medic ${pct}%</span>`;
 }
 
@@ -9128,9 +9184,9 @@ function seatRowHtml(pos, person, unit, date, isSupervisor, required, labelOverr
     const menu = menuItems
       ? `<details class="seat-menu"><summary aria-label="More actions for ${escapeHtml(person.name)}" title="More actions">⋯</summary><div class="seat-menu-panel">${menuItems}</div></details>`
       : "";
-    control = `<div class="seat-person">
+    control = `<div class="seat-person${inlineTimes.includes("seat-times") ? " has-times" : ""}">
         <span class="seat-who"${isSupervisor && pos.role && state.currentView === "day" && !isAdminUnit(unit)
-          ? ` draggable="true" data-drag-seat="${escapeHtml(person.id)}" data-date="${date}" data-unit="${unit.id}" data-start="${blk.start}" data-role="${escapeHtml(pos.role)}" title="Drag to another seat"` : ""}><strong title="${escapeHtml(person.name)}">${escapeHtml(person.name)}</strong> <small>${escapeHtml(person.title || "—")} · ${person.shift || "?"}</small>${rotationChipHtml(person.id)}${hours}${tradePay}</span>
+          ? ` draggable="true" data-drag-seat="${escapeHtml(person.id)}" data-date="${date}" data-unit="${unit.id}" data-start="${blk.start}" data-role="${escapeHtml(pos.role)}" title="Drag to another seat"` : ""}><strong title="${escapeHtml(person.name)}">${escapeHtml(person.name)}</strong> <small class="seat-sub"><span class="seat-sub-text">${escapeHtml(person.title || "—")} · ${person.shift || "?"}</span>${rotationChipHtml(person.id, date)}</small>${hours}${tradePay}</span>
         ${inlineTimes}
         ${isSupervisor ? `<button class="button button-secondary button-small seat-move" data-move-person="${person.id}" data-move-date="${date}" data-move-unit="${unit.id}" data-move-start="${blk.start}" data-move-role="${escapeHtml(pos.role || "")}">Move</button>` : ""}
         ${menu}
