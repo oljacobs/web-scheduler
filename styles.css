@@ -4044,3 +4044,25 @@ button.ec-day:focus-visible { outline: 2px solid var(--accent); outline-offset: 
   .acct-row.is-below { background: rgba(192, 57, 43, 0.12); box-shadow: inset 3px 0 0 var(--danger); }
   .acct-row.is-below td, .acct-row.is-below td:first-child { background: none; box-shadow: none; }
 }
+
+/* ---- Paramedic rotation balance (Manage -> Rotation, board chips, self-view) ---- */
+.rotation-filters .acct-filter-row { grid-template-columns: repeat(5, minmax(0, auto)); align-items: end; }
+.rotation-check { display: flex; align-items: center; gap: 6px; flex-direction: row; }
+.rotation-table-wrap { overflow-x: auto; margin: 12px 0; }
+.rotation-table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+.rotation-table th, .rotation-table td { padding: 8px 10px; border-bottom: 1px solid var(--border, #e5e7eb); text-align: left; vertical-align: middle; }
+.rotation-table thead th { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted, #6b7280); }
+.rotation-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rotation-table .link-button { background: none; border: 0; padding: 0; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+.rotation-bar { position: relative; display: flex; height: 6px; min-width: 90px; margin-top: 4px; border-radius: 3px; overflow: hidden; background: var(--border, #e5e7eb); }
+.rotation-bar.is-empty { opacity: 0.5; }
+.rotation-bar .is-medic { background: #c0392b; }
+.rotation-bar .is-other { background: #2c3e50; }
+.rotation-bar .is-scheduled { opacity: 0.35; }
+.rotation-mid { position: absolute; left: 50%; top: -2px; bottom: -2px; width: 2px; background: #fff; }
+.rotation-chip { font-size: 0.68rem; padding: 1px 6px; margin-left: 4px; white-space: nowrap; vertical-align: middle; }
+.rotation-self .rotation-bar { margin: 6px 0; height: 8px; }
+@media (max-width: 720px) {
+  .rotation-filters .acct-filter-row { grid-template-columns: 1fr 1fr; }
+  .rotation-filters .button { grid-column: 1 / -1; }
+}

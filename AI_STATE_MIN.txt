@@ -1,5 +1,15 @@
 web-scheduler quick preload (app.js)
 
+PARAMEDIC ROTATION BALANCE (2026-12-17): Admin -> Rotation tab (data-tab="rotation", wide like Accountability).
+GET /api/scheduler/rotation-balance/?fy=2027&includeOvertime=1[&employee=ID] (server: scheduler/rotation_balance.py;
+officers get scope "all", members scope "self" = own row) and .../export.csv (officers, audited). The server picks who
+counts (A/B/C paramedics, not ranked officers; ride-up officers stay in), medic side = print category Medical, all
+stations, worked hours. state.rotationBalance = current FY, loaded un-awaited after sign-in (loadRotationBalance) for
+rotationChipHtml(person.id) on seat cards, rotationOptionSuffix on template seat options, and renderRotationSelf() in
+renderEmployeeUpcoming. Tab: loadRotationReport/renderRotationReport (shift filter client-side), row click ->
+loadRotationDetail. Bands: balanced 40-60, drifting 30-70, else out_of_balance; <240h = too_few_shifts (no chip).
+Tests: tests/rotation-balance.test.js.
+
 CALENDAR REDESIGN (2026-12-16, design review option A + C; the user chose A over B so each day's items show
 without clicking): view "calendar". renderEventsCalendar() keeps the fetch/loading/error flow, then draws .ec-toolbar
 (month title + filter All/Events/Trades/Callback in CALENDAR_UI.filter), .ec-layout = month grid where each day is a

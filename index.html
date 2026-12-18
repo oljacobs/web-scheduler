@@ -170,6 +170,7 @@
                   <button class="tab-button" data-tab="imports">Imports</button>
                   <button class="tab-button" data-tab="units">Units</button>
                   <button class="tab-button" data-tab="accountability">Accountability</button>
+                  <button class="tab-button" data-tab="rotation">Rotation</button>
                   <button class="tab-button" data-tab="templates">Templates</button>
                   <button class="tab-button hidden" data-tab="mandatory">Mandatory</button>
                 </div>
@@ -232,6 +233,34 @@
                     <p class="helper-text">Capture saves the schedule as it stands for every day in the range above (up to 31 days). It never overwrites a record of the same capture point that already exists.</p>
                     <button id="capture-snapshot-btn" type="button" class="button button-secondary">Capture current schedule</button>
                   </details>
+                </div>
+
+                <div class="tab-pane hidden rotation" data-tab-id="rotation">
+                  <div class="panel-heading">
+                    <div>
+                      <h2>Paramedic Rotation</h2>
+                      <p class="helper-text">How each paramedic's worked hours split between medic units and every other unit, across all stations. The goal is about 50/50.</p>
+                    </div>
+                  </div>
+                  <div class="acct-filters rotation-filters" aria-label="Rotation report filters">
+                    <div class="acct-filter-row">
+                      <label>Fiscal year<select id="rotation-fy"></select></label>
+                      <label>Shift
+                        <select id="rotation-platoon">
+                          <option value="all">All shifts</option>
+                          <option value="A">A shift</option>
+                          <option value="B">B shift</option>
+                          <option value="C">C shift</option>
+                        </select>
+                      </label>
+                      <label class="rotation-check"><input id="rotation-include-ot" type="checkbox" checked /> Include overtime</label>
+                      <button id="load-rotation-btn" type="button" class="button button-primary">Load report</button>
+                      <button id="export-rotation-btn" type="button" class="button button-secondary">Download CSV</button>
+                    </div>
+                  </div>
+                  <p id="rotation-message" class="helper-text acct-message" role="status"></p>
+                  <div id="rotation-list"></div>
+                  <div id="rotation-detail"></div>
                 </div>
 
                 <div class="tab-pane" data-tab-id="employees">
