@@ -25,7 +25,7 @@ function setup() {
 }
 
 const DATA = `{
-  start: "2026-10-01", end: "2027-09-30", countedFrom: "2026-12-07", includeOvertime: true, scope: "all",
+  start: "2026-10-01", end: "2027-09-30", countedFrom: "2026-12-07", scheduledFrom: "2026-12-17", includeOvertime: true, scope: "all",
   medicUnits: ["Medic 115"], otherUnits: ["Engine 115"],
   rows: [
     { employeeId: "P1", name: "Pat <b>", shift: "A", medicHours: 504, otherHours: 96, scheduledMedicHours: 24, scheduledOtherHours: 0, medicShare: 0.84, band: "out_of_balance", lastMedicDate: "2026-12-14", lastOtherDate: "2026-10-30" },
@@ -102,4 +102,41 @@ test("signing in loads the balance once identity is set (regression: chips never
   await run(`setAuthFromToken("t", { name: "Oren", username: "o@d7fr.org" })`);
   await new Promise((r) => setTimeout(r, 0));
   assert.ok(run(`calls.some((u) => u.includes("/rotation-balance/"))`));
+});
+
+test("chips follow board placements through the viewed day, including moves", () => {
+  const run = setup();
+  run(`
+    state.currentRole = "supervisor";
+    state.rotationBalance = ${DATA};
+    state.units = [
+      { id: "M115", name: "Medic 115", type: "Medic", printCategoryEffective: "medical", scheduleClass: "operations" },
+      { id: "E115", name: "Engine 115", type: "Engine", printCategoryEffective: "suppression", scheduleClass: "operations" },
+    ];
+    // P2 has 300 medic / 300 other worked. Scheduled: Dec 17 and Dec 19 on E115.
+    state.assignments = {
+      "2026-12-16": { M115: [{ id: "P2" }] },             // before scheduledFrom: already in server totals
+      "2026-12-17": { E115: [{ id: "P2" }] },
+      "2026-12-19": { E115: [{ id: "P2" }], M115: [{ id: "P2", _off: "PTO" }] },
+    };
+  `);
+  assert.match(run(`rotationChipHtml("P2", "2026-12-15")`), /Medic 50%/);   // past day: worked only
+  const p19 = run(`JSON.stringify(rotationProjection("P2", "2026-12-19"))`);
+  const { medic, other } = JSON.parse(p19);
+  assert.equal(medic, 300);
+  assert.equal(other, 348);                                                  // two 24h engine tours, PTO ignored
+  assert.match(run(`rotationChipHtml("P2", "2026-12-19")`), /Medic 46%/);
+  // Move P2 from the engine to the medic on Dec 19: the chip follows.
+  run(`state.assignments["2026-12-19"] = { M115: [{ id: "P2" }] };`);
+  assert.match(run(`rotationChipHtml("P2", "2026-12-19")`), /Medic 50%/);
+});
+
+test("partial blocks count their hours on the board", () => {
+  const run = setup();
+  run(`
+    state.rotationBalance = ${DATA};
+    state.units = [{ id: "M115", name: "Medic 115", type: "Medic", scheduleClass: "operations" }];
+    state.assignments = { "2026-12-17": { M115: [{ id: "P2", _start: 0, _end: 300 }] } };
+  `);
+  assert.equal(JSON.parse(run(`JSON.stringify(rotationBoardHours("P2", "2026-12-17"))`)).medic, 5);
 });
