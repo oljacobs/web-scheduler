@@ -9184,9 +9184,9 @@ function seatRowHtml(pos, person, unit, date, isSupervisor, required, labelOverr
     const menu = menuItems
       ? `<details class="seat-menu"><summary aria-label="More actions for ${escapeHtml(person.name)}" title="More actions">⋯</summary><div class="seat-menu-panel">${menuItems}</div></details>`
       : "";
-    control = `<div class="seat-person">
+    control = `<div class="seat-person${inlineTimes.includes("seat-times") ? " has-times" : ""}">
         <span class="seat-who"${isSupervisor && pos.role && state.currentView === "day" && !isAdminUnit(unit)
-          ? ` draggable="true" data-drag-seat="${escapeHtml(person.id)}" data-date="${date}" data-unit="${unit.id}" data-start="${blk.start}" data-role="${escapeHtml(pos.role)}" title="Drag to another seat"` : ""}><strong title="${escapeHtml(person.name)}">${escapeHtml(person.name)}</strong> <small>${escapeHtml(person.title || "—")} · ${person.shift || "?"}</small>${rotationChipHtml(person.id, date)}${hours}${tradePay}</span>
+          ? ` draggable="true" data-drag-seat="${escapeHtml(person.id)}" data-date="${date}" data-unit="${unit.id}" data-start="${blk.start}" data-role="${escapeHtml(pos.role)}" title="Drag to another seat"` : ""}><strong title="${escapeHtml(person.name)}">${escapeHtml(person.name)}</strong> <small class="seat-sub"><span class="seat-sub-text">${escapeHtml(person.title || "—")} · ${person.shift || "?"}</span>${rotationChipHtml(person.id, date)}</small>${hours}${tradePay}</span>
         ${inlineTimes}
         ${isSupervisor ? `<button class="button button-secondary button-small seat-move" data-move-person="${person.id}" data-move-date="${date}" data-move-unit="${unit.id}" data-move-start="${blk.start}" data-move-role="${escapeHtml(pos.role || "")}">Move</button>` : ""}
         ${menu}

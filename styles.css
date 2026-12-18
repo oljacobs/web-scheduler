@@ -4066,3 +4066,16 @@ button.ec-day:focus-visible { outline: 2px solid var(--accent); outline-offset: 
   .rotation-filters .acct-filter-row { grid-template-columns: 1fr 1fr; }
   .rotation-filters .button { grid-column: 1 / -1; }
 }
+
+/* Rotation chip rides on the rank/platoon line as a small fixed pill. The rank
+   text shrinks with an ellipsis instead, so the chip never stretches across the
+   seat or pushes into the time pickers and block label on split rows. */
+.seat-who small.seat-sub { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: visible; }
+.seat-who .seat-sub-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.seat-who .rotation-chip { flex: 0 0 auto; width: auto; margin: 0; padding: 0 5px; font-size: 0.62rem; line-height: 1.45; }
+/* Split rows: the name, rank and chip get the full first line; the time pickers,
+   Move and the menu wrap onto a second line instead of squeezing the name to "T…". */
+.seat-person.has-times { flex-wrap: wrap; row-gap: 4px; }
+.seat-person.has-times > .seat-who { flex: 1 1 100%; }
+@media (max-width: 700px) { .seat-person.has-times { flex-wrap: wrap; } }
+.seat-who .seat-block { align-self: flex-start; }
