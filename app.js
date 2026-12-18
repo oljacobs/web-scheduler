@@ -1254,7 +1254,7 @@ function renderRotationReport() {
   }
   const platoon = state.rotationPlatoon || "all";
   const rows = (report.rows || []).filter((row) => platoon === "all" || row.shift === platoon);
-  message.textContent = `Worked hours ${formatDate(report.start)} through ${formatDate(report.end)}, all stations${report.includeOvertime ? ", overtime included" : ", regular time only"}. Paramedics on A/B/C; ranked officers are left out. Target is about 50% medic.`;
+  message.textContent = `Worked hours ${formatDate(report.countedFrom || report.start)} through ${formatDate(report.end)}, all stations${report.includeOvertime ? ", overtime included" : ", regular time only"}. Paramedics on A/B/C; ranked officers are left out. Target is about 50% medic.`;
   const body = rows.map((row) => {
     const band = ROTATION_BANDS[row.band] || ROTATION_BANDS.no_hours;
     const pct = rotationSharePct(row);
@@ -1347,7 +1347,7 @@ function renderRotationSelf() {
       <div class="personal-row"><span><strong>${pct == null ? "—" : `${pct}% medic`}</strong> · ${row.medicHours.toFixed(0)}h medic, ${row.otherHours.toFixed(0)}h other units</span>
         <span class="badge ${band.cls}">${band.label}</span></div>
       ${rotationBarHtml(row)}
-      <p class="helper-text">Worked hours this fiscal year across all stations, overtime included. The goal is about half on a medic.</p>
+      <p class="helper-text">Worked hours since ${formatDate(data.countedFrom || data.start)} across all stations, overtime included. The goal is about half on a medic.</p>
     </div>`;
 }
 

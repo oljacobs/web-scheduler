@@ -25,7 +25,7 @@ function setup() {
 }
 
 const DATA = `{
-  start: "2026-10-01", end: "2027-09-30", includeOvertime: true, scope: "all",
+  start: "2026-10-01", end: "2027-09-30", countedFrom: "2026-12-07", includeOvertime: true, scope: "all",
   medicUnits: ["Medic 115"], otherUnits: ["Engine 115"],
   rows: [
     { employeeId: "P1", name: "Pat <b>", shift: "A", medicHours: 504, otherHours: 96, scheduledMedicHours: 24, scheduledOtherHours: 0, medicShare: 0.84, band: "out_of_balance", lastMedicDate: "2026-12-14", lastOtherDate: "2026-10-30" },
