@@ -30,7 +30,8 @@ const DATA = `{
   rows: [
     { employeeId: "P1", name: "Pat <b>", shift: "A", medicHours: 504, otherHours: 96, scheduledMedicHours: 24, scheduledOtherHours: 0, medicShare: 0.84, band: "out_of_balance", lastMedicDate: "2026-12-14", lastOtherDate: "2026-10-30" },
     { employeeId: "P2", name: "Riley", shift: "B", medicHours: 300, otherHours: 300, scheduledMedicHours: 0, scheduledOtherHours: 0, medicShare: 0.5, band: "balanced", lastMedicDate: null, lastOtherDate: null },
-    { employeeId: "P3", name: "New Hire", shift: "C", medicHours: 48, otherHours: 0, scheduledMedicHours: 0, scheduledOtherHours: 0, medicShare: 1, band: "too_few_shifts", lastMedicDate: null, lastOtherDate: null },
+    { employeeId: "P3", name: "New Hire", shift: "C", medicHours: 24, otherHours: 0, scheduledMedicHours: 0, scheduledOtherHours: 0, medicShare: 1, band: "out_of_balance", lastMedicDate: null, lastOtherDate: null },
+    { employeeId: "P4", name: "No Shifts", shift: "C", medicHours: 0, otherHours: 0, scheduledMedicHours: 0, scheduledOtherHours: 0, medicShare: null, band: "no_hours", lastMedicDate: null, lastOtherDate: null },
   ] }`;
 
 test("fiscal year starts October 1 and is named by its end year", () => {
@@ -39,14 +40,15 @@ test("fiscal year starts October 1 and is named by its end year", () => {
   assert.equal(run(`fiscalYearFor("2026-09-30")`), 2026);
 });
 
-test("officers see a banded chip; unrated people and non-officers see none", () => {
+test("officers see a banded chip from the first shift; no-hours people and non-officers see none", () => {
   const run = setup();
   run(`state.currentRole = "supervisor"; state.rotationBalance = ${DATA};`);
   const chip = run(`rotationChipHtml("P1")`);
   assert.match(chip, /Medic 84%/);
   assert.match(chip, /badge-danger/);
   assert.match(run(`rotationChipHtml("P2")`), /badge-success/);
-  assert.equal(run(`rotationChipHtml("P3")`), "");
+  assert.match(run(`rotationChipHtml("P3")`), /Medic 100%/);
+  assert.equal(run(`rotationChipHtml("P4")`), "");
   assert.equal(run(`rotationChipHtml("NOPE")`), "");
   assert.equal(run(`rotationOptionSuffix("P2")`), " · Medic 50%");
   run(`state.currentRole = "employee";`);

@@ -1133,7 +1133,7 @@ const ROTATION_BANDS = {
   balanced: { label: "Balanced", cls: "badge-success" },
   drifting: { label: "Drifting", cls: "badge-warning" },
   out_of_balance: { label: "Out of balance", cls: "badge-danger" },
-  too_few_shifts: { label: "Too few shifts", cls: "badge-soft" },
+  no_hours: { label: "No hours yet", cls: "badge-soft" },
 };
 
 function rotationApiUrl(path = "") {
@@ -1154,14 +1154,15 @@ function rotationRowFor(employeeId, data = state.rotationBalance) {
   return (data?.rows || []).find((row) => row.employeeId === employeeId) || null;
 }
 
-// Small "Medic 64%" chip for a paramedic on the board and in template pickers.
-// Officers only, and nothing for someone without enough hours to rate.
+// Small "Medic 64%" chip next to a paramedic's name on the Day view seat cards and
+// in template pickers. Officers only. Shown from the first worked hour of the
+// fiscal year; nothing for someone with no hours yet.
 function rotationChipHtml(employeeId) {
   if (state.currentRole !== "supervisor" || state.rotationBalance?.scope !== "all") return "";
   const row = rotationRowFor(employeeId);
   const pct = rotationSharePct(row);
-  if (!row || pct == null || row.band === "too_few_shifts") return "";
-  const band = ROTATION_BANDS[row.band] || ROTATION_BANDS.too_few_shifts;
+  if (!row || pct == null) return "";
+  const band = ROTATION_BANDS[row.band] || ROTATION_BANDS.no_hours;
   const title = `FY${fiscalYearFor(state.rotationBalance.start)} so far: ${row.medicHours}h on a medic, ${row.otherHours}h on other units (${band.label.toLowerCase()})`;
   return ` <span class="badge rotation-chip ${band.cls}" title="${escapeHtml(title)}">Medic ${pct}%</span>`;
 }
@@ -1253,7 +1254,7 @@ function renderRotationReport() {
   const rows = (report.rows || []).filter((row) => platoon === "all" || row.shift === platoon);
   message.textContent = `Worked hours ${formatDate(report.start)} through ${formatDate(report.end)}, all stations${report.includeOvertime ? ", overtime included" : ", regular time only"}. Paramedics on A/B/C; ranked officers are left out. Target is about 50% medic.`;
   const body = rows.map((row) => {
-    const band = ROTATION_BANDS[row.band] || ROTATION_BANDS.too_few_shifts;
+    const band = ROTATION_BANDS[row.band] || ROTATION_BANDS.no_hours;
     const pct = rotationSharePct(row);
     const scheduled = row.scheduledMedicHours + row.scheduledOtherHours;
     return `<tr>
@@ -1337,7 +1338,7 @@ function renderRotationSelf() {
   const data = state.rotationBalance;
   const row = rotationRowFor(state.currentUserId, data);
   if (!row) return "";
-  const band = ROTATION_BANDS[row.band] || ROTATION_BANDS.too_few_shifts;
+  const band = ROTATION_BANDS[row.band] || ROTATION_BANDS.no_hours;
   const pct = rotationSharePct(row);
   return `<div class="personal-section rotation-self">
       <h3>Your medic balance · FY${fiscalYearFor(data.start)}</h3>
