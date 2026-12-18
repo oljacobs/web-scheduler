@@ -34,6 +34,13 @@ const state = {
   callbackCandidates: [],
   callbackHistory: [],
   staffingReport: null,
+  // Paramedic rotation balance (medic vs. other units). rotationBalance is the
+  // current fiscal year, loaded at sign-in for the board chips and the self-view;
+  // rotationReport is whatever the Manage -> Rotation tab last asked for.
+  rotationBalance: null,
+  rotationReport: null,
+  rotationDetail: null,
+  rotationPlatoon: "all",
   accountabilityExceptionsOnly: false,
   callbackSpecificTime: false,
   // Reference data pushed down by the server (never sent back up). Empty in
@@ -227,6 +234,7 @@ function cacheDom() {
     "mandatory-import-preview", "mandatory-summary",
     "callback-horizon-days", "save-callback-settings-btn", "callback-settings-message",
     "callback-candidate-start-date", "callback-candidate-end-date", "callback-candidate-start", "callback-candidate-end", "callback-candidate-cap", "callback-candidate-team", "callback-candidate-purpose", "callback-overtime-post", "callback-specific-time-toggle", "callback-specific-time-fields", "find-callback-candidates-btn", "callback-candidate-list", "callback-history-list",
+    "rotation-fy", "rotation-include-ot", "rotation-platoon", "load-rotation-btn", "export-rotation-btn", "rotation-message", "rotation-list", "rotation-detail",
     "snapshot-report-start", "snapshot-report-end", "snapshot-report-kind", "load-snapshot-report-btn", "capture-snapshot-btn", "snapshot-report-message", "snapshot-report-summary", "snapshot-report-list",
     "tool-drawer", "drawer-badge", "reserve-panel",
     "surface-schedule-btn", "surface-admin-btn", "schedule-surface", "admin-surface",
@@ -320,6 +328,12 @@ function wireEvents() {
     btn.addEventListener("click", () => exportAccountabilityReport(btn.dataset.acctExport));
   });
   dom["capture-snapshot-btn"]?.addEventListener("click", captureSelectedStaffingSnapshots);
+  dom["load-rotation-btn"]?.addEventListener("click", loadRotationReport);
+  dom["export-rotation-btn"]?.addEventListener("click", exportRotationCsv);
+  dom["rotation-platoon"]?.addEventListener("change", (event) => {
+    state.rotationPlatoon = event.target.value;
+    renderRotationReport();
+  });
   dom["callback-specific-time-toggle"]?.addEventListener("click", () => {
     state.callbackSpecificTime = !state.callbackSpecificTime;
     renderCallbackSettings();
@@ -386,6 +400,7 @@ function wireEvents() {
       dom.tabPanes.forEach((pane) => pane.classList.toggle("hidden", pane.dataset.tabId !== state.activeAdminTab));
       syncAdminGridWidth();
       if (state.activeAdminTab === "accountability") loadStaffingReport();
+      if (state.activeAdminTab === "rotation" && !state.rotationReport) loadRotationReport();
       persistAppState("Admin tab switched");
     });
   });
@@ -416,7 +431,7 @@ function initializeControls() {
 // Accountability is a wide report table; the Employee Editor beside it has
 // nothing to edit there, so that tab gets the full width.
 function syncAdminGridWidth() {
-  document.querySelector(".admin-grid")?.classList.toggle("is-wide", state.activeAdminTab === "accountability");
+  document.querySelector(".admin-grid")?.classList.toggle("is-wide", ["accountability", "rotation"].includes(state.activeAdminTab));
 }
 
 function seedEmployees() {
@@ -622,6 +637,8 @@ async function loadRemoteStateAfterAuth() {
     }
     await loadCallbackSettings();
     await loadCallbackAvailability();
+    // Not awaited: the chips and self-view fill in when it lands; the board never waits on it.
+    loadRotationBalance();
   } catch (error) {
     console.error("Post-sign-in load failed", error);
     setPersistenceStatus("Server unavailable — try refreshing", "warning");
@@ -1103,6 +1120,232 @@ async function loadStaffingReport() {
     if (button) button.disabled = false;
   }
   renderStaffingReport();
+}
+
+// --------------------------------------------------------------------------- //
+//  Paramedic rotation balance: medic-unit hours vs. every other unit
+// --------------------------------------------------------------------------- //
+// The server decides who is in the rotation (paramedics on A/B/C, not ranked
+// officers), which units are "medic" (print category Medical) and counts worked
+// hours across all stations. This side only displays it. Officers get everyone;
+// anyone else gets only their own row.
+const ROTATION_BANDS = {
+  balanced: { label: "Balanced", cls: "badge-success" },
+  drifting: { label: "Drifting", cls: "badge-warning" },
+  out_of_balance: { label: "Out of balance", cls: "badge-danger" },
+  too_few_shifts: { label: "Too few shifts", cls: "badge-soft" },
+};
+
+function rotationApiUrl(path = "") {
+  return `${window.APP_CONFIG.schedulerApiUrl.replace(/\/$/, "")}/api/scheduler/rotation-balance/${path}`;
+}
+
+// Fiscal year is named by its END year and starts Oct 1: FY2027 = 2026-10-01..2027-09-30.
+function fiscalYearFor(iso) {
+  const [year, month] = String(iso).split("-").map(Number);
+  return month >= 10 ? year + 1 : year;
+}
+
+function rotationSharePct(row) {
+  return row && row.medicShare != null ? Math.round(row.medicShare * 100) : null;
+}
+
+function rotationRowFor(employeeId, data = state.rotationBalance) {
+  return (data?.rows || []).find((row) => row.employeeId === employeeId) || null;
+}
+
+// Small "Medic 64%" chip for a paramedic on the board and in template pickers.
+// Officers only, and nothing for someone without enough hours to rate.
+function rotationChipHtml(employeeId) {
+  if (state.currentRole !== "supervisor" || state.rotationBalance?.scope !== "all") return "";
+  const row = rotationRowFor(employeeId);
+  const pct = rotationSharePct(row);
+  if (!row || pct == null || row.band === "too_few_shifts") return "";
+  const band = ROTATION_BANDS[row.band] || ROTATION_BANDS.too_few_shifts;
+  const title = `FY${fiscalYearFor(state.rotationBalance.start)} so far: ${row.medicHours}h on a medic, ${row.otherHours}h on other units (${band.label.toLowerCase()})`;
+  return ` <span class="badge rotation-chip ${band.cls}" title="${escapeHtml(title)}">Medic ${pct}%</span>`;
+}
+
+function rotationOptionSuffix(employeeId) {
+  if (state.currentRole !== "supervisor" || state.rotationBalance?.scope !== "all") return "";
+  const pct = rotationSharePct(rotationRowFor(employeeId));
+  return pct == null ? "" : ` · Medic ${pct}%`;
+}
+
+async function fetchRotation(params) {
+  const query = new URLSearchParams(params);
+  const response = await fetch(`${rotationApiUrl()}?${query}`, { headers: await schedulerApiHeaders() });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.detail || "Could not load the rotation balance.");
+  return data;
+}
+
+async function loadRotationBalance() {
+  if (!usesSchedulerApi() || !state.isAuthenticated) return;
+  try {
+    state.rotationBalance = await fetchRotation({ fy: String(fiscalYearFor(todayIso())) });
+    render();
+  } catch (error) {
+    // Quiet on purpose: this decorates the board; a failure must not nag every sign-in.
+    console.warn("Rotation balance load failed", error);
+    state.rotationBalance = null;
+  }
+}
+
+function rotationReportParams() {
+  const fy = dom["rotation-fy"]?.value || String(fiscalYearFor(todayIso()));
+  const includeOvertime = dom["rotation-include-ot"] ? dom["rotation-include-ot"].checked : true;
+  return { fy, includeOvertime: includeOvertime ? "1" : "0" };
+}
+
+function populateRotationFiscalYears() {
+  const select = dom["rotation-fy"];
+  if (!select || select.options.length) return;
+  const current = fiscalYearFor(todayIso());
+  select.innerHTML = [current, current - 1, current - 2]
+    .map((fy) => `<option value="${fy}">FY${fy} (Oct ${fy - 1} – Sep ${fy})</option>`).join("");
+}
+
+async function loadRotationReport() {
+  if (!usesSchedulerApi() || state.currentRole !== "supervisor") return;
+  populateRotationFiscalYears();
+  const button = dom["load-rotation-btn"];
+  if (button) button.disabled = true;
+  try {
+    state.rotationReport = await fetchRotation(rotationReportParams());
+    state.rotationDetail = null;
+  } catch (error) {
+    state.rotationReport = null;
+    showToast(error.message, "error");
+  } finally {
+    if (button) button.disabled = false;
+  }
+  renderRotationReport();
+}
+
+function rotationBarHtml(row) {
+  const counted = row.medicHours + row.otherHours;
+  const scheduled = row.scheduledMedicHours + row.scheduledOtherHours;
+  const total = counted + scheduled;
+  if (!total) return '<div class="rotation-bar is-empty" aria-hidden="true"></div>';
+  const seg = (hours, cls) => (hours > 0 ? `<span class="${cls}" style="width:${(hours / total) * 100}%"></span>` : "");
+  return `<div class="rotation-bar" aria-hidden="true">${seg(row.medicHours, "is-medic")}${seg(row.scheduledMedicHours, "is-medic is-scheduled")}${seg(row.otherHours, "is-other")}${seg(row.scheduledOtherHours, "is-other is-scheduled")}<i class="rotation-mid"></i></div>`;
+}
+
+function rotationDate(iso) {
+  return iso ? formatDate(iso) : "—";
+}
+
+function renderRotationReport() {
+  const message = dom["rotation-message"];
+  const list = dom["rotation-list"];
+  if (!message || !list) return;
+  const report = state.rotationReport;
+  if (!report) {
+    message.textContent = usesSchedulerApi()
+      ? "Choose a fiscal year to see each paramedic's medic vs. other unit hours."
+      : "The rotation report needs the scheduler server connection.";
+    list.innerHTML = "";
+    renderRotationDetail();
+    return;
+  }
+  const platoon = state.rotationPlatoon || "all";
+  const rows = (report.rows || []).filter((row) => platoon === "all" || row.shift === platoon);
+  message.textContent = `Worked hours ${formatDate(report.start)} through ${formatDate(report.end)}, all stations${report.includeOvertime ? ", overtime included" : ", regular time only"}. Paramedics on A/B/C; ranked officers are left out. Target is about 50% medic.`;
+  const body = rows.map((row) => {
+    const band = ROTATION_BANDS[row.band] || ROTATION_BANDS.too_few_shifts;
+    const pct = rotationSharePct(row);
+    const scheduled = row.scheduledMedicHours + row.scheduledOtherHours;
+    return `<tr>
+      <th scope="row"><button type="button" class="link-button" data-rotation-detail="${escapeHtml(row.employeeId)}">${escapeHtml(row.name)}</button></th>
+      <td>${escapeHtml(row.shift || "—")}</td>
+      <td class="num">${row.medicHours.toFixed(1)}</td>
+      <td class="num">${row.otherHours.toFixed(1)}</td>
+      <td class="num"><strong>${pct == null ? "—" : `${pct}%`}</strong>${rotationBarHtml(row)}</td>
+      <td><span class="badge ${band.cls}">${band.label}</span></td>
+      <td>${rotationDate(row.lastMedicDate)}</td>
+      <td>${rotationDate(row.lastOtherDate)}</td>
+      <td class="num">${scheduled ? `${row.scheduledMedicHours.toFixed(0)} / ${row.scheduledOtherHours.toFixed(0)}` : "—"}</td>
+    </tr>`;
+  }).join("");
+  const units = `<p class="helper-text">Counted as medic: ${escapeHtml((report.medicUnits || []).join(", ") || "none in range")}. Counted as other: ${escapeHtml((report.otherUnits || []).join(", ") || "none in range")}. Change a unit's side with its print category in Manage → Units.</p>`;
+  list.innerHTML = rows.length
+    ? `<div class="rotation-table-wrap"><table class="rotation-table">
+        <thead><tr><th scope="col">Paramedic</th><th scope="col">Shift</th><th scope="col" class="num">Medic hrs</th><th scope="col" class="num">Other hrs</th><th scope="col" class="num">Medic share</th><th scope="col">Balance</th><th scope="col">Last on a medic</th><th scope="col">Last off a medic</th><th scope="col" class="num">Scheduled medic / other</th></tr></thead>
+        <tbody>${body}</tbody></table></div>${units}`
+    : '<p class="helper-text">No paramedics match this filter.</p>';
+  list.querySelectorAll("[data-rotation-detail]").forEach((btn) => {
+    btn.addEventListener("click", () => loadRotationDetail(btn.dataset.rotationDetail));
+  });
+  renderRotationDetail();
+}
+
+async function loadRotationDetail(employeeId) {
+  try {
+    const data = await fetchRotation({ ...rotationReportParams(), employee: employeeId });
+    state.rotationDetail = data.detail || null;
+  } catch (error) {
+    state.rotationDetail = null;
+    showToast(error.message, "error");
+  }
+  renderRotationDetail();
+}
+
+function renderRotationDetail() {
+  const el = dom["rotation-detail"];
+  if (!el) return;
+  const detail = state.rotationDetail;
+  if (!detail) { el.innerHTML = ""; return; }
+  const rows = (detail.shifts || []).map((shift) => `<tr>
+      <td>${formatDate(shift.date)}</td><td>${escapeHtml(shift.unit)}</td>
+      <td>${shift.side === "medic" ? "Medic" : "Other"}</td><td>${escapeHtml(shift.seat || "—")}</td>
+      <td class="num">${Number(shift.hours).toFixed(1)}</td><td>${shift.overtime ? "Overtime" : "Regular"}</td></tr>`).join("");
+  el.innerHTML = `<article class="queue-item"><div class="unit-card-header"><strong>${escapeHtml(detail.name)}: shifts counted</strong>
+      <button type="button" class="button button-secondary" id="close-rotation-detail">Close</button></div>
+    ${rows ? `<div class="rotation-table-wrap"><table class="rotation-table"><thead><tr><th scope="col">Date</th><th scope="col">Unit</th><th scope="col">Side</th><th scope="col">Seat</th><th scope="col" class="num">Hours</th><th scope="col">Type</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="helper-text">No shifts in this range.</p>'}</article>`;
+  el.querySelector("#close-rotation-detail")?.addEventListener("click", () => {
+    state.rotationDetail = null;
+    renderRotationDetail();
+  });
+}
+
+async function exportRotationCsv() {
+  if (!usesSchedulerApi()) return showToast("The rotation export needs the server connection.", "error");
+  const btn = dom["export-rotation-btn"];
+  const params = rotationReportParams();
+  try {
+    if (btn) btn.disabled = true;
+    const response = await fetch(`${rotationApiUrl("export.csv")}?${new URLSearchParams(params)}`, { headers: await schedulerApiHeaders() });
+    if (!response.ok) throw new Error(`Export failed with status ${response.status}`);
+    const blob = await response.blob();
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `rotation-balance-FY${params.fy}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(link.href);
+  } catch (error) {
+    showToast(error.message || "Rotation export failed.", "error");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+// A paramedic's own numbers on their home panel. Empty for anyone not in the rotation.
+function renderRotationSelf() {
+  const data = state.rotationBalance;
+  const row = rotationRowFor(state.currentUserId, data);
+  if (!row) return "";
+  const band = ROTATION_BANDS[row.band] || ROTATION_BANDS.too_few_shifts;
+  const pct = rotationSharePct(row);
+  return `<div class="personal-section rotation-self">
+      <h3>Your medic balance · FY${fiscalYearFor(data.start)}</h3>
+      <div class="personal-row"><span><strong>${pct == null ? "—" : `${pct}% medic`}</strong> · ${row.medicHours.toFixed(0)}h medic, ${row.otherHours.toFixed(0)}h other units</span>
+        <span class="badge ${band.cls}">${band.label}</span></div>
+      ${rotationBarHtml(row)}
+      <p class="helper-text">Worked hours this fiscal year across all stations, overtime included. The goal is about half on a medic.</p>
+    </div>`;
 }
 
 async function loadCallbackSettings() {
@@ -1618,7 +1861,7 @@ function renderTemplateEditor() {
       const eligible = pool.filter((e) => seatAccepts(pos, e));
       const options = eligible
         .map((e) => `<option value="${e.id}" ${e.id === current ? "selected" : ""}>
-          ${escapeHtml(e.name)} — ${escapeHtml(e.title || "—")}</option>`)
+          ${escapeHtml(e.name)} — ${escapeHtml(e.title || "—")}${escapeHtml(rotationOptionSuffix(e.id))}</option>`)
         .join("");
       const need = seatNeedLabel(pos);
       return `<div class="seat-row ${seatIsRequired(pos) ? "" : "seat-optional"}">
@@ -6254,7 +6497,8 @@ function renderEmployeeUpcoming() {
     </div>
     <div class="next-shift-grid">${shiftCards}</div>
     ${awardedList}
-    ${pendingList}`;
+    ${pendingList}
+    ${renderRotationSelf()}`;
 }
 
 const AVAILABILITY_TEAM_LABELS = { tifmas: "TIFMAS", emtf: "EMTF", rescue: "RESCUE" };
@@ -8842,7 +9086,7 @@ function seatRowHtml(pos, person, unit, date, isSupervisor, required, labelOverr
       : "";
     control = `<div class="seat-person">
         <span class="seat-who"${isSupervisor && pos.role && state.currentView === "day" && !isAdminUnit(unit)
-          ? ` draggable="true" data-drag-seat="${escapeHtml(person.id)}" data-date="${date}" data-unit="${unit.id}" data-start="${blk.start}" data-role="${escapeHtml(pos.role)}" title="Drag to another seat"` : ""}><strong title="${escapeHtml(person.name)}">${escapeHtml(person.name)}</strong> <small>${escapeHtml(person.title || "—")} · ${person.shift || "?"}</small>${hours}${tradePay}</span>
+          ? ` draggable="true" data-drag-seat="${escapeHtml(person.id)}" data-date="${date}" data-unit="${unit.id}" data-start="${blk.start}" data-role="${escapeHtml(pos.role)}" title="Drag to another seat"` : ""}><strong title="${escapeHtml(person.name)}">${escapeHtml(person.name)}</strong> <small>${escapeHtml(person.title || "—")} · ${person.shift || "?"}</small>${rotationChipHtml(person.id)}${hours}${tradePay}</span>
         ${inlineTimes}
         ${isSupervisor ? `<button class="button button-secondary button-small seat-move" data-move-person="${person.id}" data-move-date="${date}" data-move-unit="${unit.id}" data-move-start="${blk.start}" data-move-role="${escapeHtml(pos.role || "")}">Move</button>` : ""}
         ${menu}
