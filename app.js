@@ -4940,7 +4940,10 @@ function openOfficerSeatRemovalDialog({ date, unitId, employeeId, startMinute, r
 //   2. Whether to CALL SOMEONE IN for those hours is a decision a chief makes,
 //      never something the app does on its own (BACKLOG.md §1). Answering "no"
 //      leaves the seat visibly short but keeps the hours off the overtime board.
-function openTimeOffDialog({ personId, unitId, date, startMinute }) {
+// `training: true` opens the same dialog as "At training": reason preset to
+// Training and "Part of it" selected, so a chief splitting a tour for a training
+// block types only the hours.
+function openTimeOffDialog({ personId, unitId, date, startMinute, training = false }) {
   const unit = unitById(unitId);
   const tour = unitTourMinutes(unit);
   const person = getAssignments(date, unitId)
@@ -4952,41 +4955,45 @@ function openTimeOffDialog({ personId, unitId, date, startMinute }) {
   const dlg = document.createElement("dialog");
   dlg.id = "time-off-dialog";
   dlg.className = "app-dialog";
-  dlg.innerHTML = timeOffDialogHtml(person, unit, date, blk);
+  dlg.innerHTML = timeOffDialogHtml(person, unit, date, blk, { training });
   document.body.appendChild(dlg);
   wireTimeOffDialog(dlg, { person, personId, unit, unitId, date, blk });
   dlg.addEventListener("close", () => dlg.remove());
   dlg.showModal();
 }
 
-function timeOffDialogHtml(person, unit, date, blk) {
+function timeOffDialogHtml(person, unit, date, blk, { training = false } = {}) {
   const tour = unitTourMinutes(unit);
+  // A training split defaults to the first 5 hours (or the whole block if shorter).
+  const partEnd = training ? Math.min(blk.end, blk.start + 300) : blk.end;
   return `
     <form method="dialog" class="dialog-body">
-      <h3>Time off — ${escapeHtml(person.name)}</h3>
+      <h3>${training ? "At training" : "Time off"} — ${escapeHtml(person.name)}</h3>
       <p class="helper-text">${escapeHtml(unit.name)} · ${formatDate(date)} ·
         currently ${windowLabel(blk, unit)} (${durationLabel(blk.end - blk.start)})</p>
 
       <label>Reason
         <select id="off-reason">
-          ${ABSENCE_REASONS.map((r) => `<option value="${r.code}">${escapeHtml(r.label)}</option>`).join("")}
+          ${ABSENCE_REASONS.map((r) => `<option value="${r.code}"${training && r.code === ABSENCE_TRAINING_CODE ? " selected" : ""}>${escapeHtml(r.label)}</option>`).join("")}
         </select>
       </label>
       <label>Note <input id="off-note" type="text" maxlength="200"
         placeholder="Required for “Other”" aria-describedby="off-note-hint"></label>
       <p id="off-note-hint" class="helper-text hidden">Say what this time off is — “Other” can’t be saved without a note.</p>
+      <p id="off-training-hint" class="helper-text${training ? "" : " hidden"}">Training keeps the member on duty and paid as worked
+        hours. The seat shows open for these hours so someone can cover it.</p>
 
       <fieldset class="dialog-group">
         <legend>Hours off</legend>
-        <label class="check-tile"><input type="radio" name="off-span" value="full" checked>
+        <label class="check-tile"><input type="radio" name="off-span" value="full"${training ? "" : " checked"}>
           <span>The whole ${durationLabel(blk.end - blk.start)}</span></label>
-        <label class="check-tile"><input type="radio" name="off-span" value="part">
+        <label class="check-tile"><input type="radio" name="off-span" value="part"${training ? " checked" : ""}>
           <span>Part of it</span></label>
-        <div id="off-part" class="dialog-times hidden">
+        <div id="off-part" class="dialog-times${training ? "" : " hidden"}">
           <input id="off-start" type="time" step="1800" value="${minuteToTimeValue(blk.start, unit)}"
             aria-label="Time off starts">
           <span aria-hidden="true">–</span>
-          <input id="off-end" type="time" step="1800" value="${minuteToTimeValue(blk.end, unit)}"
+          <input id="off-end" type="time" step="1800" value="${minuteToTimeValue(partEnd, unit)}"
             aria-label="Time off ends">
         </div>
       </fieldset>
@@ -5014,7 +5021,7 @@ function timeOffDialogHtml(person, unit, date, blk) {
       <p id="off-error" class="helper-text dialog-error hidden"></p>
       <div class="dialog-footer">
         <button value="cancel" formnovalidate class="button button-secondary">Cancel</button>
-        <button id="off-save" value="save" class="button button-primary">Record time off</button>
+        <button id="off-save" value="save" class="button button-primary">${training ? "Record training" : "Record time off"}</button>
       </div>
     </form>`;
 }
@@ -5034,9 +5041,11 @@ function wireTimeOffDialog(dlg, { person, personId, unit, unitId, date, blk }) {
 
   const noteHint = dlg.querySelector("#off-note-hint");
   const reasonSelect = dlg.querySelector("#off-reason");
+  const trainingHint = dlg.querySelector("#off-training-hint");
   const syncNoteHint = () => {
     const needed = reasonSelect.value === "OTHER";
     noteHint.classList.toggle("hidden", !needed);
+    trainingHint?.classList.toggle("hidden", reasonSelect.value !== ABSENCE_TRAINING_CODE);
     dlg.querySelector("#off-note").required = needed;
   };
   reasonSelect.addEventListener("change", syncNoteHint);
@@ -5082,7 +5091,7 @@ function wireTimeOffDialog(dlg, { person, personId, unit, unitId, date, blk }) {
     const skipped = result.skipped
       ? `\n\n${result.skipped} date${result.skipped === 1 ? "" : "s"} in the range skipped — not scheduled on this unit.`
       : "";
-    showToast(`${reason} recorded for ${result.applied} tour${result.applied === 1 ? "" : "s"}.${skipped}`, "success");
+    showToast(`${absenceLabel(reason)} recorded for ${result.applied} tour${result.applied === 1 ? "" : "s"}.${skipped}`, "success");
     render();
     persistAppState("Time off recorded");
   });
@@ -5357,6 +5366,13 @@ function attachSeatTimeEvents(scope) {
     button.addEventListener("click", () => {
       const { offPerson: personId, offUnit: unitId, offDate: date, offStart: startMinute } = button.dataset;
       openTimeOffDialog({ personId, unitId, date, startMinute });
+    });
+  });
+
+  [...root.querySelectorAll(".seat-training")].forEach((button) => {
+    button.addEventListener("click", () => {
+      const { offPerson: personId, offUnit: unitId, offDate: date, offStart: startMinute } = button.dataset;
+      openTimeOffDialog({ personId, unitId, date, startMinute, training: true });
     });
   });
 
@@ -7934,11 +7950,17 @@ function unitTourStartHour(unit) {
 // enters; nothing else belongs in this dropdown. Codes must match the server's
 // Assignment.SUPERVISOR_ABSENCE_CODES. OTHER is the catch-all and cannot be saved
 // without a free-text note saying what it is.
+const ABSENCE_TRAINING_CODE = "TRAINING";
 const ABSENCE_REASONS = [
   { code: "PTO", label: "PTO" },
   { code: "SICK", label: "Sick leave" },
   { code: "FMLA", label: "FMLA" },
   { code: "MILITARY", label: "Military" },
+  // TRAINING is not leave: the member is ON DUTY (payroll counts the hours as
+  // worked) but away from the seat, so the seat reads open for those hours and
+  // someone -- usually voluntary OT -- can cover it. Must match the server's
+  // Assignment.ABSENCE_TRAINING.
+  { code: ABSENCE_TRAINING_CODE, label: "Training (on duty)" },
   { code: "OTHER", label: "Other" },
 ];
 
@@ -8990,18 +9012,27 @@ function seatSectionHtml(seat, unit, date, isSupervisor) {
 
   // Every hour still open gets its own labelled pick row, so filling the back
   // half of a tour is one click from the gap it belongs to rather than a guess.
+  //
+  // Only a REQUIRED seat's open hours are a staffing hole (red, "OPEN"). An
+  // optional rider seat covered for part of the tour -- e.g. 5 hours of
+  // voluntary OT while a crew member is at training -- is complete as it
+  // stands: its remaining hours stay pickable but read as optional, matching
+  // the staffing alerts and coverage posts, which already ignore optional seats.
   if (split) {
     seat.gaps.forEach((gap) => {
-      const label = `${seat.pos.label} — OPEN ${windowLabel(gap, unit)} (${durationLabel(gap.end - gap.start)})`;
+      const label = required
+        ? `${seat.pos.label} — OPEN ${windowLabel(gap, unit)} (${durationLabel(gap.end - gap.start)})`
+        : `${seat.pos.label} — optional ${windowLabel(gap, unit)} (${durationLabel(gap.end - gap.start)})`;
+      const rowClass = required ? "seat-gap" : "seat-optional seat-gap-optional";
       html += isSupervisor
-        ? `<div class="seat-row seat-gap">
+        ? `<div class="seat-row ${rowClass}">
             <span class="seat-label">${escapeHtml(label)}</span>
             <select class="assignment-select" data-date="${date}" data-unit="${unit.id}"
                     data-seat-role="${escapeHtml(seat.pos.role)}" data-start="${gap.start}" data-end="${gap.end}">
               <option value="">— choose —</option>${seatDropdownOptions(seat.pos, unit, date, gap)}
             </select>
           </div>`
-        : `<div class="seat-row seat-gap"><span class="seat-label">${escapeHtml(label)}</span>
+        : `<div class="seat-row ${rowClass}"><span class="seat-label">${escapeHtml(label)}</span>
             <span class="seat-empty">${required ? "Unfilled" : "—"}</span></div>`;
     });
   }
@@ -9062,6 +9093,14 @@ function seatRowHtml(pos, person, unit, date, isSupervisor, required, labelOverr
           data-off-start="${blk.start}"
           title="Record PTO or other time off for ${escapeHtml(person.name)}">Time off</button>`
       : "";
+    // "At training": a split where the member stays on duty. Same dialog and
+    // storage as Time off, preset to Training and part of the tour.
+    const trainingBtn = canEditHours
+      ? `<button class="button button-secondary button-small seat-training"
+          data-off-person="${person.id}" data-off-date="${date}" data-off-unit="${unit.id}"
+          data-off-start="${blk.start}"
+          title="${escapeHtml(person.name)} stays on duty but is at training for part of the tour">At training (split)</button>`
+      : "";
     const tradeEditor = isSupervisor && TRADES_UI.show && state.currentView === "day"
       && usesSchedulerApi() && !isAdminUnit(unit) && !!pos.role && !person._paid
       ? `<button class="button button-secondary button-small seat-trade"
@@ -9079,7 +9118,7 @@ function seatRowHtml(pos, person, unit, date, isSupervisor, required, labelOverr
     const removeBtn = isSupervisor
       ? `<button class="seat-menu-item seat-menu-danger" type="button" data-remove-assignment="${person.id}" data-remove-date="${date}" data-remove-unit="${unit.id}" data-remove-start="${blk.start}" data-remove-role="${escapeHtml(pos.role || "")}">Remove from seat</button>`
       : "";
-    const menuItems = [splitBtn, markOff, tradeEditor, removeBtn].filter(Boolean)
+    const menuItems = [splitBtn, trainingBtn, markOff, tradeEditor, removeBtn].filter(Boolean)
       .map((html) => html.replace(/class="button button-secondary button-small /, 'class="seat-menu-item '))
       .join("");
     const menu = menuItems
@@ -10243,7 +10282,9 @@ function printSeatRows(unit, date) {
         person, required, hours: blockLabel(person, unit), radio: radioForSeat(date, unit.id, seat.pos.role),
       });
     });
-    if (!seat.covered) {
+    // An optional seat worked for part of the tour prints as the block it is;
+    // its unworked hours are not an opening and must not print as OPEN.
+    if (!seat.covered && required) {
       seat.gaps.forEach((gap) => {
         rows.push({ label: `${label} — OPEN ${windowLabel(gap, unit)}`, person: null, required, radio: radioForSeat(date, unit.id, seat.pos.role) });
       });
