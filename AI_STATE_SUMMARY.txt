@@ -117,6 +117,13 @@ AI_STATE_MIN.txt carries the detail. Headlines, because they change assumptions 
   loadRemoteStateAfterAuth() (called in initMsal silent path AND handleMsalLogin, BEFORE
   setAuthFromToken). hydrateAppState starts EMPTY in API mode and never saves at startup, so an
   empty pre-auth state can't overwrite the server. NO persist on sign-in in API mode.
+- SIGN-IN LOST (2026-12-19): schedulerApiHeaders() NEVER sends a tokenless request when MSAL + an
+  API scope are configured; a failed acquireTokenSilent throws {authExpired, status 401} and calls
+  markSchedulerSignInLost() (danger status, sticky #signin-lost-banner with "Sign in again" ->
+  recoverSchedulerSignIn = acquireTokenPopup from the click, then resends a waiting save
+  (saveWaitingForSignIn) or refreshes). loadRemoteStateAfterAuth() now RETURNS true/false; callers
+  only run setAuthFromToken when it loaded, so nobody is matched against an empty roster. GET
+  /state/ times out after STATE_LOAD_TIMEOUT_MS (45s). Tests: tests/signin-recovery.test.js.
 - SEATS ARE CAPABILITY-BASED: UNIT_POSITION_REQUIREMENTS entries are {role,label,cap,required?}
   (cap = "officer"|"engineer"|"paramedic"|"emt", array=any-of, null=any). Eligibility via
   personCapabilities(emp)=certs+rideUp. Per-seat dropdowns (renderUnitCard), no double-booking

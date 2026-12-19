@@ -4079,3 +4079,21 @@ button.ec-day:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .seat-person.has-times > .seat-who { flex: 1 1 100%; }
 @media (max-width: 700px) { .seat-person.has-times { flex-wrap: wrap; } }
 .seat-who .seat-block { align-self: flex-start; }
+
+/* Shown when the Microsoft sign-in expires mid-session (app.js renderSignInLostBanner). */
+.signin-lost-banner {
+  position: sticky;
+  top: 0;
+  z-index: 1000;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem 1rem;
+  padding: 0.6rem 1rem;
+  background: #7f1d1d;
+  color: #fff;
+  font-weight: 600;
+  text-align: center;
+}
+.signin-lost-banner .button { min-height: 44px; }

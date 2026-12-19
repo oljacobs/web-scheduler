@@ -620,7 +620,8 @@ async function hydrateAppState() {
 // against the real roster. Safe: on failure it leaves state as-is and never
 // writes, so it can't overwrite the server with empty data.
 async function loadRemoteStateAfterAuth() {
-  if (!usesSchedulerApi()) return;
+  if (!usesSchedulerApi()) return true;
+  let loaded = false;
   // In API mode the app starts EMPTY and fetches after sign-in. Without this
   // flag the board renders blank for a beat, which reads as "the schedule got
   // wiped" rather than "still loading".
@@ -634,6 +635,8 @@ async function loadRemoteStateAfterAuth() {
       state.persistence.backend = "api";
       state.persistence.hasRemote = true;
       setPersistenceStatus("Connected to server", "ok");
+      clearSchedulerSignInLost();
+      loaded = true;
     }
     await loadCallbackSettings();
     await loadCallbackAvailability();
@@ -642,11 +645,19 @@ async function loadRemoteStateAfterAuth() {
     // identity is set, so isAuthenticated is still false here.
     if (state.isAuthenticated) loadRotationBalance();
   } catch (error) {
-    console.error("Post-sign-in load failed", error);
-    setPersistenceStatus("Server unavailable — try refreshing", "warning");
+    if (isSchedulerAuthError(error)) {
+      // markSchedulerSignInLost already set the status and the sign-in prompt.
+    } else {
+      console.error("Post-sign-in load failed", error);
+      setPersistenceStatus("Server unavailable — try refreshing", "warning");
+      if (!state.isAuthenticated && dom["auth-message"]) {
+        dom["auth-message"].textContent = "Couldn't load the schedule from the server. Sign in to try again.";
+      }
+    }
   } finally {
     state.isLoadingRemote = false;
   }
+  return loaded;
 }
 
 function seedDefaultState() {
@@ -5546,8 +5557,12 @@ async function initMsal() {
         const tokenResponse = await msalInstance.acquireTokenSilent({ scopes: GRAPH_SCOPES, account: accounts[0] });
         // Pull the real schedule from the API before syncing identity, so the
         // signed-in user is matched against the actual roster.
-        await loadRemoteStateAfterAuth();
-        await setAuthFromToken(tokenResponse.accessToken, accounts[0]);
+        // If it did not load, stay on the sign-in screen with the reason, rather
+        // than matching the person against an empty roster (no role, no buttons).
+        if (await loadRemoteStateAfterAuth()) {
+          await setAuthFromToken(tokenResponse.accessToken, accounts[0]);
+        }
+        render();
       } catch (silentErr) {
         // No cached session — user must sign in manually; not an error
         console.info("MSAL: no valid cached session, interactive sign-in required.");
@@ -5581,7 +5596,11 @@ async function handleMsalLogin() {
       redirectUri: popupRedirectUri,
     });
     // Load the real schedule from the API before syncing identity against it.
-    await loadRemoteStateAfterAuth();
+    const loaded = await loadRemoteStateAfterAuth();
+    if (!loaded) {
+      render();
+      return;
+    }
     await setAuthFromToken(tokenResponse.accessToken, loginResponse.account);
     render();
     // Supabase mode persists the identity link on sign-in. In API mode we must
@@ -9778,6 +9797,9 @@ function usesSchedulerApi() {
   return Boolean((window.APP_CONFIG || {}).schedulerApiUrl);
 }
 
+// A hung GET /state/ used to leave "Loading schedule…" up with no way out.
+const STATE_LOAD_TIMEOUT_MS = 45000;
+
 function schedulerStateUrl() {
   return `${window.APP_CONFIG.schedulerApiUrl.replace(/\/$/, "")}/api/scheduler/state/`;
 }
@@ -9787,24 +9809,128 @@ function remoteLabel() {
   return usesSchedulerApi() ? "server" : "Supabase";
 }
 
-// Try to attach a Microsoft token so the Django API can verify the caller.
-// If we can't get one (not signed in, or the API scope isn't set up yet), we
-// send no token -- which still works while the API is in DEBUG dev-open mode.
+function schedulerApiScopesList() {
+  const scopes = (window.APP_CONFIG || {}).schedulerApiScopes;
+  return Array.isArray(scopes) ? scopes : [];
+}
+
+// Attach a Microsoft token so the Django API can verify the caller.
+//
+// With sign-in configured, a request is NEVER sent without a token. It used to
+// be: when the quiet renewal failed (typically the next morning, once the
+// browser's refresh token has aged out and the phone blocks the hidden-iframe
+// fallback), every call went out bare, the server refused it, and the board
+// showed an empty day with no buttons while saves silently failed. Now the call
+// throws an auth-expired error and the page asks the person to sign in again.
+//
+// Only with no MSAL or no API scope configured (local dev against a DEBUG
+// dev-open API) does a request go out without a token, as before.
 async function schedulerApiHeaders() {
   const headers = { "Content-Type": "application/json" };
-  const scopes = (window.APP_CONFIG || {}).schedulerApiScopes;
-  try {
-    if (msalInstance && Array.isArray(scopes) && scopes.length) {
-      const accounts = msalInstance.getAllAccounts();
-      if (accounts.length) {
-        const res = await msalInstance.acquireTokenSilent({ scopes, account: accounts[0] });
-        if (res && res.accessToken) headers.Authorization = `Bearer ${res.accessToken}`;
+  const scopes = schedulerApiScopesList();
+  if (!msalInstance || !scopes.length) return headers;
+  const account = msalInstance.getAllAccounts()[0];
+  if (account) {
+    try {
+      const res = await msalInstance.acquireTokenSilent({ scopes, account });
+      if (res && res.accessToken) {
+        headers.Authorization = `Bearer ${res.accessToken}`;
+        return headers;
       }
+    } catch (error) {
+      console.warn("Scheduler API token renewal failed; the person must sign in again.", error);
     }
-  } catch (error) {
-    console.warn("Could not acquire scheduler API token; sending request without one.", error);
   }
-  return headers;
+  markSchedulerSignInLost();
+  throw schedulerAuthError();
+}
+
+// ─── Sign-in lost mid-session ────────────────────────────────────────────────
+let schedulerAuthLost = false;
+let saveWaitingForSignIn = false;
+
+function schedulerAuthError() {
+  const error = new Error("Your Microsoft sign-in expired. Sign in again to load or save the schedule.");
+  error.status = 401;
+  error.authExpired = true;
+  return error;
+}
+
+function isSchedulerAuthError(error) {
+  return Boolean(error && error.authExpired);
+}
+
+function markSchedulerSignInLost() {
+  if (!schedulerAuthLost) console.warn("Scheduler sign-in lost; asking the person to sign in again.");
+  schedulerAuthLost = true;
+  setPersistenceStatus("Signed out. Sign in again to load or save the schedule.", "danger");
+  if (!state.isAuthenticated && dom["auth-message"]) {
+    dom["auth-message"].textContent = "Your sign-in expired. Sign in again to load the schedule.";
+  }
+  renderSignInLostBanner();
+}
+
+function clearSchedulerSignInLost() {
+  schedulerAuthLost = false;
+  renderSignInLostBanner();
+}
+
+// A bar across the top with its own button. The popup has to open straight from
+// a click: browsers block a popup opened later from a background save.
+function renderSignInLostBanner() {
+  if (typeof document === "undefined" || !document.body) return;
+  const existing = document.getElementById("signin-lost-banner");
+  // Signed-out people already see the sign-in screen and its button.
+  if (!schedulerAuthLost || !state.isAuthenticated) {
+    if (existing) existing.remove();
+    return;
+  }
+  if (existing) return;
+  const bar = document.createElement("div");
+  bar.id = "signin-lost-banner";
+  bar.className = "signin-lost-banner";
+  bar.setAttribute("role", "alert");
+  bar.innerHTML = `<span>Your Microsoft sign-in expired. Changes are not reaching the server until you sign in again.</span>
+    <button type="button" class="button button-primary">Sign in again</button>`;
+  bar.querySelector("button").addEventListener("click", recoverSchedulerSignIn);
+  document.body.prepend(bar);
+}
+
+async function recoverSchedulerSignIn() {
+  if (!msalInstance) {
+    showToast("Microsoft sign-in is not ready. Try refreshing.", "error");
+    return;
+  }
+  const popupRedirectUri = window.location.origin + "/blank.html";
+  const account = msalInstance.getAllAccounts()[0];
+  try {
+    const apiToken = await msalInstance.acquireTokenPopup({
+      scopes: schedulerApiScopesList(), account, redirectUri: popupRedirectUri,
+    });
+    clearSchedulerSignInLost();
+    setPersistenceStatus("Signed in again", "ok");
+    if (saveWaitingForSignIn) {
+      // The edit that failed is still on this board. Save it now; a 409 here is
+      // caught up and merged exactly like any other save.
+      saveWaitingForSignIn = false;
+      await persistAppState("Saved after signing in again");
+    } else if (Number.isInteger(state.stateVersion)) {
+      await refreshTargetedSchedulerState();
+    } else {
+      // Nothing ever loaded (signed out before the first load): do the full sign-in.
+      const signedIn = apiToken.account || account;
+      const graph = await msalInstance.acquireTokenSilent({ scopes: GRAPH_SCOPES, account: signedIn });
+      if (await loadRemoteStateAfterAuth()) await setAuthFromToken(graph.accessToken, signedIn);
+    }
+    render();
+    showToast("Signed in again.", "success");
+  } catch (error) {
+    if (isSchedulerAuthError(error)) return; // still signed out; the banner stays up
+    const cancelled = error?.errorCode === "user_cancelled" || String(error?.message || "").includes("user_cancelled");
+    if (!cancelled) console.error("Sign-in recovery failed", error);
+    showToast(cancelled ? "Sign-in cancelled. Changes are still not being saved."
+      : `Microsoft sign-in failed: ${error?.errorCode || error?.message}`, "error");
+  }
 }
 
 function remoteBaseUrl() {
@@ -9813,7 +9939,15 @@ function remoteBaseUrl() {
 
 async function loadRemoteState() {
   if (usesSchedulerApi()) {
-    const response = await fetch(schedulerStateUrl(), { headers: await schedulerApiHeaders() });
+    const timeout = typeof AbortSignal !== "undefined" && AbortSignal.timeout
+      ? AbortSignal.timeout(STATE_LOAD_TIMEOUT_MS) : undefined;
+    let response;
+    try {
+      response = await fetch(schedulerStateUrl(), { headers: await schedulerApiHeaders(), signal: timeout });
+    } catch (error) {
+      if (error?.name === "TimeoutError") throw new Error("The server took too long to send the schedule. Try refreshing.");
+      throw error;
+    }
     if (!response.ok) throw new Error(`API load failed with status ${response.status}`);
     return await response.json(); // already the full state object
   }
@@ -9999,6 +10133,16 @@ async function persistAppState(reason) {
             persistenceGeneration += 1;
             continue;
           }
+        }
+        if (isSchedulerAuthError(error)) {
+          // Not a conflict and not the server: the edit is fine, it just has no
+          // token. Keep it on the board and save it once they sign in again.
+          saveWaitingForSignIn = true;
+          state.persistence.lastSavedAt = null;
+          state.persistence.backend = "api-fallback";
+          pendingPersistenceReason = "";
+          setPersistenceStatus("Not saved: your sign-in expired. Sign in again to save.", "danger");
+          break;
         }
         console.error("Persist failed", error);
         // A 409 we could not catch up from might be another officer's accepted
