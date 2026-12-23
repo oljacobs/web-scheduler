@@ -533,7 +533,7 @@ function seedWorkflowData() {
       unitId: "M2",
       date: addDays(todayIso(), 2),
       qualification: "paramedic",
-      reportTime: "06:30",
+      reportTime: "07:30",
       applicants: ["EMP-019", "EMP-032"],
     },
     {
@@ -542,7 +542,7 @@ function seedWorkflowData() {
       unitId: "L1",
       date: addDays(todayIso(), 7),
       qualification: "engineer",
-      reportTime: "06:30",
+      reportTime: "07:30",
       approvedEmployeeId: "EMP-017",
       applicants: ["EMP-017"],
     },
@@ -1866,8 +1866,18 @@ const TEMPLATE_PUSH_DEFAULT_DAYS = 180;   // ~6 months
 // the server; this is only the display window.
 const HISTORY_KEEP = 250;
 
-// Default report time on a newly created overtime gap.
-const DEFAULT_REPORT_TIME = "06:30";
+// Overtime reports this long before the open hours begin: an 0800 tour is 0730.
+const REPORT_LEAD_MINUTES = 30;
+
+// "HH:MM" report time for a unit. `hours` is the gap's open windows; a seat open
+// only from 1200 reports at 1130. No hours = the start of the unit's day.
+function reportTimeFor(unit, hours) {
+  return minuteToTimeValue((hours?.[0]?.start || 0) - REPORT_LEAD_MINUTES, unit);
+}
+
+function postReportTime(post) {
+  return post.reportTime || reportTimeFor(unitById(post.unitId));
+}
 
 function renderTemplateEditor() {
   const unitSelect = dom["template-unit"];
@@ -6549,7 +6559,7 @@ function renderEmployeeUpcoming() {
           <div class="personal-row is-awarded">
             <span><strong>${escapeHtml(unitById(p.unitId)?.name || p.unitId)}</strong>
               — ${escapeHtml(p.role || "open seat")}</span>
-            <span>${formatDate(p.date)} • report ${escapeHtml(p.reportTime || DEFAULT_REPORT_TIME)}</span>
+            <span>${formatDate(p.date)} • report ${escapeHtml(postReportTime(p))}</span>
           </div>`).join("")}
       </div>`
     : "";
@@ -6972,7 +6982,7 @@ function forceInToGap(gapKeyStr, gaps) {
     subject: `MANDATORY overtime — ${gap.unitName} ${formatDate(gap.date)}`,
     message: `You have been assigned mandatory coverage on ${gap.unitName} ` +
              `(${gap.label}) for ${formatDate(gap.date)}. Report at ` +
-             `${post.reportTime || DEFAULT_REPORT_TIME}. This is a forced assignment.`,
+             `${postReportTime(post)}. This is a forced assignment.`,
     relatedKind: "overtime",
     relatedId: post.id,
   });
@@ -7165,7 +7175,7 @@ function ensureOvertimePost(gap, status) {
     role: gap.role,
     requiredCap: Array.isArray(gap.cap) ? gap.cap.join("|") : (gap.cap || ""),
     qualification: gap.need,        // legacy display field
-    reportTime: DEFAULT_REPORT_TIME,
+    reportTime: reportTimeFor(unitById(gap.unitId), gap.hours),
     applicants: [],
     notifiedAt: null,
   };
@@ -7186,6 +7196,8 @@ function notifyGap(gapKeyStr, gaps) {
   const post = ensureOvertimePost(gap, "open");
   post.status = "open";
   post.notifiedAt = new Date().toISOString();
+  // The open hours may have changed since the post was first created.
+  post.reportTime = reportTimeFor(unitById(gap.unitId), gap.hours);
 
   const recipients = eligibleForGap(gap);
   recipients.forEach((emp) => {
@@ -7233,6 +7245,8 @@ function notifyGapSilently(gap) {
   const post = ensureOvertimePost(gap, "open");
   post.status = "open";
   post.notifiedAt = new Date().toISOString();
+  // The open hours may have changed since the post was first created.
+  post.reportTime = reportTimeFor(unitById(gap.unitId), gap.hours);
   eligibleForGap(gap).forEach((emp) => {
     queueOvertimeNotice({
       recipientId: emp.id,
@@ -7310,7 +7324,7 @@ function awardOvertime(postId, employeeId) {
     channel: "email",
     subject: `Overtime awarded — ${unitName} ${formatDate(post.date)}`,
     message: `You have been awarded the ${post.role || "open"} seat on ${unitName} for ` +
-             `${formatDate(post.date)}. Report at ${post.reportTime || DEFAULT_REPORT_TIME}.`,
+             `${formatDate(post.date)}. Report at ${postReportTime(post)}.`,
     relatedKind: "overtime",
     relatedId: post.id,
   });
