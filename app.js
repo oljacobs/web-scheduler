@@ -117,6 +117,9 @@ const SUPERVISOR_TITLES = ["Batt. Chief", "Div. Chief", "Captain", "Lieutenant",
 // seats are listed first so the greedy matcher reserves the best candidate.
 //   Capabilities: "officer", "engineer", "paramedic", "emt".
 //   cap can be an array to accept any one of several (e.g. Batt ICT).
+//   otCap = what OVERTIME for the seat asks for when that is stricter than cap.
+//   MOF overtime goes only to medical officers, while the board still accepts an
+//   officer a supervisor places there by hand.
 //   required: false = optional rider seat (doesn't count toward minimum staffing).
 const UNIT_POSITION_REQUIREMENTS = {
   Batt: [
@@ -137,7 +140,7 @@ const UNIT_POSITION_REQUIREMENTS = {
     { role: "EMT",  label: "EMT",       cap: "emt" },
   ],
   MOF: [
-    { role: "MOF", label: "MOF", cap: "officer" },
+    { role: "MOF", label: "MOF", cap: ["officer", CAP_MOF], otCap: CAP_MOF },
   ],
   // Admin / light duty. EVERY seat is optional and rank-free, on purpose: an
   // admin position with nobody on it is normal, not a staffing failure, and it
@@ -6924,7 +6927,7 @@ function forceCandidatesForGap(gap) {
   return mandatoryForDate(gap.date)
     .filter((m) => {
       const emp = m.employee;
-      if (!emp || emp.status === "archived") return false;
+      if (!emp || emp.status === "archived" || onLightDuty(emp, gap.date)) return false;
       if (eligibleShift && emp.shift !== eligibleShift) return false;  // 72-hour rule
       return seatAccepts(pos, emp);                                    // must hold the seat
     })
@@ -7094,6 +7097,7 @@ function coverageGaps(startDate, days) {
         // "Awarded" badge, which is exactly the clutter the list should shed.
         const existingPost = overtimePostForGap(unit.id, date, seat.pos.role);
         if (existingPost && existingPost.status === "awarded" && awardIsHeld(existingPost)) return;
+        const cap = seat.pos.otCap || seat.pos.cap;
         gaps.push({
           key: gapKey(unit.id, date, seat.pos.role),
           unitId: unit.id, unitName: unit.name, date,
@@ -7104,7 +7108,7 @@ function coverageGaps(startDate, days) {
             ? `${seat.pos.label} (${fillable.map((g) => windowLabel(g, unit)).join(", ")})`
             : seat.pos.label,
           hours: fillable.length ? fillable : seat.gaps,
-          cap: seat.pos.cap, need: seatNeedLabel(seat.pos),
+          cap, need: seatNeedLabel({ cap }),
           post: existingPost,
         });
       });
@@ -7152,16 +7156,25 @@ function overtimePostForGap(unitId, date, role) {
   ) || null;
 }
 
-// Who may work this gap: credentialed for the seat, active, and NOT already on
-// the schedule that date. Same-day double-booking is barred department-wide.
+// Who may work this gap: credentialed for the seat, active, not on light duty, and
+// NOT already on the schedule that date. Same-day double-booking is barred
+// department-wide.
 function eligibleForGap(gap) {
   const booked = assignedEmployeeIdsForDate(gap.date);
   const pos = { cap: gap.cap };
-  return activeEmployees().filter((e) => !booked.has(e.id) && seatAccepts(pos, e));
+  return activeEmployees().filter((e) => !booked.has(e.id) && !onLightDuty(e, gap.date) && seatAccepts(pos, e));
 }
 
 function canApplyToGap(gap, employeeId) {
   return eligibleForGap(gap).some((e) => e.id === employeeId);
+}
+
+// What the post says about the seat, taken from the gap as it stands now. Run again
+// on every send, because the open hours or the seat's rule may have changed.
+function refreshOvertimePost(post, gap) {
+  post.requiredCap = Array.isArray(gap.cap) ? gap.cap.join("|") : (gap.cap || "");
+  post.qualification = gap.need;    // legacy display field
+  post.reportTime = reportTimeFor(unitById(gap.unitId), gap.hours);
 }
 
 function ensureOvertimePost(gap, status) {
@@ -7173,12 +7186,10 @@ function ensureOvertimePost(gap, status) {
     unitId: gap.unitId,
     date: gap.date,
     role: gap.role,
-    requiredCap: Array.isArray(gap.cap) ? gap.cap.join("|") : (gap.cap || ""),
-    qualification: gap.need,        // legacy display field
-    reportTime: reportTimeFor(unitById(gap.unitId), gap.hours),
     applicants: [],
     notifiedAt: null,
   };
+  refreshOvertimePost(post, gap);
   state.overtimePosts.push(post);
   return post;
 }
@@ -7196,8 +7207,7 @@ function notifyGap(gapKeyStr, gaps) {
   const post = ensureOvertimePost(gap, "open");
   post.status = "open";
   post.notifiedAt = new Date().toISOString();
-  // The open hours may have changed since the post was first created.
-  post.reportTime = reportTimeFor(unitById(gap.unitId), gap.hours);
+  refreshOvertimePost(post, gap);
 
   const recipients = eligibleForGap(gap);
   recipients.forEach((emp) => {
@@ -7245,8 +7255,7 @@ function notifyGapSilently(gap) {
   const post = ensureOvertimePost(gap, "open");
   post.status = "open";
   post.notifiedAt = new Date().toISOString();
-  // The open hours may have changed since the post was first created.
-  post.reportTime = reportTimeFor(unitById(gap.unitId), gap.hours);
+  refreshOvertimePost(post, gap);
   eligibleForGap(gap).forEach((emp) => {
     queueOvertimeNotice({
       recipientId: emp.id,
@@ -7305,6 +7314,10 @@ function awardOvertime(postId, employeeId) {
   if (!post || !employee) return;
   if (assignedEmployeeIdsForDate(post.date).has(employeeId)) {
     showToast(`${employee.name} is already on the schedule that day.`, "error");
+    return;
+  }
+  if (onLightDuty(employee, post.date)) {
+    showToast(`${lightDutyReason(employee, post.date)} They cannot work overtime.`, "error");
     return;
   }
 

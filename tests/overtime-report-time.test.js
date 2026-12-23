@@ -1,5 +1,6 @@
 // Overtime reports 30 minutes before the open hours begin, and every seat's
-// requirement reaches the server in the form its sign-up check reads.
+// requirement reaches the server in the form its sign-up check reads. Medical
+// officer overtime and light duty rules are covered here too.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -77,6 +78,47 @@ test("the award notice carries the report time", () => {
 test("every seat requirement is a known qualification", () => {
   const run = setup();
   const unknown = JSON.parse(run(`JSON.stringify(Object.values(UNIT_POSITION_REQUIREMENTS).flat()
-    .flatMap((p) => [].concat(p.cap || [])).filter((c) => !employeeRoles.includes(c)))`));
+    .flatMap((p) => [].concat(p.cap || [], p.otCap || [])).filter((c) => !employeeRoles.includes(c)))`));
   assert.deepEqual(unknown, []);
+});
+
+const mofSeed = seed + `
+  state.units = [{ id: "MOF115", name: "MOF 115", type: "MOF", visible: true, sortOrder: 1 }];
+  var E = (id, certs, extra) => ({ id, name: id, title: "FF", shift: "A", status: "active", certs, rideUp: [], ...extra });
+  state.employees = [E("CAPT", ["officer", "emt"]), E("MEDOFF", ["mof"]), E("ACTING", ["emt"], { rideUp: ["mof"] }),
+                     E("LTD", ["mof"], { lightDutyStart: addDays(day, -5) })];
+  var mofGap = () => coverageGaps(day, 1)[0];
+`;
+
+test("MOF overtime goes only to medical officers who are not on light duty", () => {
+  const run = setup();
+  const out = JSON.parse(run(`${mofSeed}
+    state.overtimePosts = [{ id: "OT-M", unitId: "MOF115", date: day, role: "MOF", status: "open",
+      requiredCap: "officer", reportTime: "06:30", applicants: [], notifiedAt: null }];
+    var m = mofGap(); notifyGap(m.key, [m]);
+    JSON.stringify({ cap: state.overtimePosts[0].requiredCap,
+      sentTo: [...new Set(state.notifications.map((n) => n.recipientId))].sort() })`));
+  assert.deepEqual(out, { cap: "mof", sentTo: ["ACTING", "MEDOFF"] });
+});
+
+test("an awarded medical officer covers the seat, and a placed officer still does", () => {
+  const run = setup();
+  for (const id of ["MEDOFF", "CAPT"]) {
+    assert.equal(run(`${mofSeed}
+      state.assignments[day].MOF115 = [{ ...employeeById("${id}") }]; coverageGaps(day, 1).length`), 0);
+  }
+});
+
+test("light duty ends the day after its last date, and blocks an award", () => {
+  const run = setup();
+  assert.deepEqual(JSON.parse(run(`${seed}
+    state.employees[0].lightDutyStart = addDays(day, -3);
+    state.employees[0].lightDutyEnd = day;
+    var during = canApplyToGap(ictGap(), "EMP-1");
+    state.overtimePosts = [{ id: "OT-1", unitId: "BC115", date: day, role: "ICT", status: "open", applicants: ["EMP-1"] }];
+    awardOvertime("OT-1", "EMP-1");
+    var status = state.overtimePosts[0].status;
+    state.employees[0].lightDutyEnd = addDays(day, -1);
+    JSON.stringify({ during, status, after: canApplyToGap(ictGap(), "EMP-1") })`)),
+    { during: false, status: "open", after: true });
 });
