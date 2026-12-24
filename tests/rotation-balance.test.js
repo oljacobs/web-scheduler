@@ -48,7 +48,7 @@ test("officers see a banded chip from the first shift; no-hours people and non-o
   assert.match(chip, /badge-danger/);
   assert.match(run(`rotationChipHtml("P2")`), /badge-success/);
   assert.match(run(`rotationChipHtml("P3")`), /Medic 100%/);
-  assert.equal(run(`rotationChipHtml("P4")`), "");
+  assert.match(run(`rotationChipHtml("P4")`), /Medic –/);                  // in the rotation, no counted hours: chip stays
   assert.equal(run(`rotationChipHtml("NOPE")`), "");
   assert.equal(run(`rotationOptionSuffix("P2")`), " · Medic 50%");
   run(`state.currentRole = "employee";`);
