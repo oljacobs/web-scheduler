@@ -7,7 +7,7 @@ save with code "certification_expired". License seats: Driver, Engineer, Medic E
 
 CERTIFICATIONS (2026-12-24): More > Certifications is its own surface (activeSurface "certs", #certs-surface). Data and rules
 are server-side (/api/scheduler/certifications/, scheduler/certifications.py), held in CERTS, never in the saved state.
-render() only calls syncCertifications(); renderCertifications() runs on data changes so forms are not wiped.
+render() only calls syncCertifications(); renderCertifications() runs on data changes so forms are not wiped. 2026-12-24: medic side = medicUnitCodes from server (default M115,M115B) via rotationSide(); other medics (M116) are "skip"; rank engineers are excluded server-side.
 Tracked cards (ACLS, AMLS, PALS, BLS, FPC, TPC, CCP, Red Card with cardId) have no seat rule but get the same reminders; roster "Other" column.
 Bulk load: POST import/ previews, then the Load button re-sends the same file with confirm=digest. Changing the file or box clears the preview.
 Link: /#certifications (checklist.d7fr.org/certifications/ forwards here). Tests: tests/certifications.test.js.

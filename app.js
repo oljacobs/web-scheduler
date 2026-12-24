@@ -1199,6 +1199,19 @@ function rotationIsMedicUnit(unit) {
   return unit.type === "Medic";
 }
 
+// Only the Station 115 medics (server's medicUnitCodes, default M115/M115B) are
+// the medic side. Any other medic (M116 ...) is "skip": counted on neither side.
+const ROTATION_DEFAULT_MEDIC_UNITS = ["M115", "M115B"];
+function rotationUnitCode(value) {
+  return String(value || "").replace(/\s+/g, "").toUpperCase();
+}
+function rotationSide(unit, data = state.rotationBalance) {
+  if (!unit) return "skip";
+  const codes = (data?.medicUnitCodes || ROTATION_DEFAULT_MEDIC_UNITS).map(rotationUnitCode);
+  if (codes.includes(rotationUnitCode(unit.id)) || codes.includes(rotationUnitCode(unit.name))) return "medic";
+  return rotationIsMedicUnit(unit) ? "skip" : "other";
+}
+
 // Hours on the BOARD from the server's scheduledFrom day through `date`, for one
 // person. The server counts worked days before scheduledFrom; the board is the
 // truth from there on, including moves not yet saved, so a look-ahead day's chip
@@ -1217,8 +1230,9 @@ function rotationBoardHours(employeeId, date, data = state.rotationBalance) {
         if (!p || p.id !== employeeId || p._off) return;
         const blk = blockOf(p, unitTourMinutes(unit));
         const hours = Math.max(0, blk.end - blk.start) / 60;
-        if (rotationIsMedicUnit(unit)) out.medic += hours;
-        else out.other += hours;
+        const side = rotationSide(unit, data);
+        if (side === "medic") out.medic += hours;
+        else if (side === "other") out.other += hours;
       });
     });
   }
