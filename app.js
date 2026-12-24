@@ -1257,10 +1257,17 @@ function rotationProjection(employeeId, date) {
 function rotationChipHtml(employeeId, date) {
   if (state.currentRole !== "supervisor" || state.rotationBalance?.scope !== "all") return "";
   const p = rotationProjection(employeeId, date || todayIso());
-  if (!p || p.share == null) return "";
+  if (!p) return "";
+  const since = formatDate(state.rotationBalance.countedFrom || state.rotationBalance.start);
+  if (p.share == null) {
+    // In the rotation but no counted hours yet (e.g. only M116 time, which is not
+    // counted): keep the chip on the name so nobody looks dropped from the list.
+    const title = `No counted hours since ${since}. Only the counted medic units and other units count; time on other medics (such as M116) does not.`;
+    return ` <span class="badge rotation-chip ${ROTATION_BANDS.no_hours.cls}" title="${escapeHtml(title)}">Medic –</span>`;
+  }
   const pct = Math.round(p.share * 100);
   const band = ROTATION_BANDS[p.band] || ROTATION_BANDS.no_hours;
-  const title = `Through ${formatDate(date || todayIso())}, counting since ${formatDate(state.rotationBalance.countedFrom || state.rotationBalance.start)}: ${p.medic.toFixed(0)}h on a medic, ${p.other.toFixed(0)}h on other units (${band.label.toLowerCase()})`;
+  const title = `Through ${formatDate(date || todayIso())}, counting since ${since}: ${p.medic.toFixed(0)}h on a medic, ${p.other.toFixed(0)}h on other units (${band.label.toLowerCase()})`;
   return ` <span class="badge rotation-chip ${band.cls}" title="${escapeHtml(title)}">Medic ${pct}%</span>`;
 }
 
