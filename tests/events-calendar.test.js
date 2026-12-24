@@ -156,3 +156,89 @@ test("month arrows step whole months in the calendar view", () => {
   run(`state.currentDate = "2026-01-31"; shiftDate(1)`);
   assert.equal(run(`state.currentDate`), "2026-02-01");
 });
+
+function openOtSetup() {
+  const { run, ctx } = setup();
+  run(`
+    todayIso = () => "2026-12-01";
+    state.currentUserId = "ME"; state.currentRole = "employee";
+    state.employees = [
+      { id: "ME", name: "Test Member", shift: "B", status: "active", certs: ["paramedic", "emt"], rideUp: [] },
+      { id: "OTHER", name: "Test Other", shift: "A", status: "active", certs: ["emt"], rideUp: [] },
+    ];
+    state.units = [{ id: "M900", name: "Medic 900", type: "Medic", visible: true, sortOrder: 1 }];
+    state.overtimePosts = [];
+    state.assignments = { "2026-12-02": { M900: [{ id: "OTHER" }] }, "2026-12-03": {}, "2026-11-30": { M900: [{ id: "OTHER" }] } };
+  `);
+  return { run, ctx };
+}
+
+test("open OT counts use the same qualifications as Coverage and exclude past and unbuilt days", () => {
+  const { run } = openOtSetup();
+  const result = JSON.parse(run(`JSON.stringify([...calendarOpenSeats(["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03"], "2026-12-01")])`));
+  const expected = run(`coverageGaps("2026-12-02", 1).filter(g => canApplyToGap(g, "ME")).length`);
+  assert.ok(expected > 0);
+  assert.deepEqual(result, [["2026-12-02", expected]]);
+  run(`state.currentRole = "supervisor"`);
+  assert.equal(run(`calendarOpenSeats(["2026-12-02"], "2026-12-01").get("2026-12-02")`), run(`coverageGaps("2026-12-02", 1).length`));
+});
+
+test("light duty and an existing assignment suppress ineligible seats, but an applicant still sees their seat", () => {
+  const { run } = openOtSetup();
+  run(`state.employees[0].lightDutyStart = "2026-12-02"`);
+  assert.equal(run(`calendarOpenSeats(["2026-12-02"], "2026-12-01").size`), 0);
+  run(`var gap = coverageGaps("2026-12-02", 1)[0]; state.overtimePosts = [{ unitId: gap.unitId, date: gap.date, role: gap.role, status: "open", applicants: ["ME"] }]`);
+  assert.equal(run(`calendarOpenSeats(["2026-12-02"], "2026-12-01").get("2026-12-02")`), 1);
+  run(`state.employees[0].lightDutyStart = null; state.overtimePosts = []; state.assignments["2026-12-02"].M900.push({ id: "ME" })`);
+  assert.equal(run(`calendarOpenSeats(["2026-12-02"], "2026-12-01").size`), 0);
+});
+
+test("Open OT filter limits grid and agenda; independent buttons do not nest", () => {
+  const { run } = openOtSetup();
+  run(`state.currentDate = "2026-12-02"; CALENDAR_UI.filter = "open-ot"; Object.assign(CALENDAR_DATA, { key: "2026-12-01|2026-12-31", status: "ready", data: ${JSON.stringify(PAYLOAD)}, loadedAt: Date.now() })`);
+  const html = run(`renderEventsCalendar(getDateRange())`);
+  assert.match(html, /data-cal-filter="open-ot" aria-pressed="true"/);
+  assert.equal((html.match(/data-calendar-coverage="2026-12-02"/g) || []).length, 2);
+  assert.doesNotMatch(html, /Station 115 open house/);
+  assert.doesNotMatch(html, /<button\b[^>]*>(?:(?!<\/button>)[\s\S])*<button\b/);
+  run(`CALENDAR_UI.filter = "events"`);
+  assert.doesNotMatch(run(`renderEventsCalendar(getDateRange())`), /data-calendar-coverage=/);
+});
+
+test("month gaps are calculated once and clicking OT opens the requested Coverage date on all platoons", () => {
+  const { run } = openOtSetup();
+  run(`
+    var originalGaps = coverageGaps, gapCalls = 0;
+    coverageGaps = (...args) => { gapCalls++; return originalGaps(...args); };
+    Object.assign(CALENDAR_DATA, { key: "2026-12-01|2026-12-31", status: "ready", data: ${JSON.stringify(PAYLOAD)}, loadedAt: Date.now() });
+    renderEventsCalendar(getDateRange());
+  `);
+  assert.equal(run(`gapCalls`), 1);
+  run(`
+    var captured = {};
+    renderCoveragePanel = () => { captured.date = state.coverageStartDate; captured.filter = state.coverageShift; captured.openDates = state.coverageOpenDates.slice(); };
+    selectDrawerTab = (tab) => { captured.tab = tab; };
+    setDrawerOpen = (open) => { captured.open = open; };
+    var handler; var button = { dataset: { calendarCoverage: "2028-01-05" }, addEventListener: (type, fn) => { if (type === "click") handler = fn; } };
+    var root = { querySelectorAll: (selector) => selector === "[data-calendar-coverage]" ? [button] : [] };
+    state.coverageShift = "mine"; attachCalendarSelectEvents(root); handler();
+  `);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(captured)`)), { date: "2028-01-05", filter: "all", openDates: ["2028-01-05"], tab: "coverage", open: true });
+});
+
+test("Coverage actually renders the selected future date, even beyond the normal look-ahead", () => {
+  const { run } = openOtSetup();
+  const result = JSON.parse(run(`(() => {
+    const target = "2028-01-05";
+    state.assignments[target] = { M900: [{ id: "OTHER" }] };
+    const list = { innerHTML: "", querySelectorAll: () => [], querySelector: () => null };
+    dom["coverage-list"] = list; dom["coverage-days"] = { value: "1" };
+    dom["coverage-summary"] = { textContent: "" };
+    selectDrawerTab = () => {}; setDrawerOpen = () => {};
+    openCalendarCoverage(target);
+    return JSON.stringify({ html: list.innerHTML, summary: dom["coverage-summary"].textContent, shift: state.coverageShift });
+  })()`));
+  assert.match(result.html, /data-coverage-date="2028-01-05" open/);
+  assert.match(result.summary, /starting/);
+  assert.equal(result.shift, "all");
+});

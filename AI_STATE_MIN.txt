@@ -1,5 +1,8 @@
 web-scheduler quick preload (app.js)
 
+CALENDAR OPEN OT (2026-12-24): Calendar computes coverageGaps once for the visible month; only built, current/future dates appear. Members see eligible or already-applied seats; officers see all. Open OT filter works on grid and phone agenda. Each OT button opens Coverage at that date with all platoons and expands that date; closing the drawer restores the normal today-based range. Coverage keeps the only sign-up controls. Tests: tests/events-calendar.test.js.
+
+
 OVERTIME SIGN-UP (2026-12-24): applyForGap/withdrawFromGap POST one seat to /api/scheduler/overtime/signup/ (server:
 scheduler/overtime_seats.py) and refresh. Never persistAppState: that save is officers only. Officers see Sign up beside
 Notify when qualified. Members' Coverage starts on "all". If UNIT_POSITION_REQUIREMENTS changes, change SEAT_CAPS there.

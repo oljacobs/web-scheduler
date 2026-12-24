@@ -2193,11 +2193,14 @@ function syncScrim() {
 function setDrawerOpen(open) {
   const drawer = dom["tool-drawer"];
   if (!drawer) return;
+  const resetCoverage = !open && Boolean(state.coverageStartDate);
+  if (resetCoverage) state.coverageStartDate = null;
   drawer.classList.toggle("is-open", open);
   drawer.setAttribute("aria-hidden", open ? "false" : "true");
   dom["drawer-toggle"]?.setAttribute("aria-expanded", open ? "true" : "false");
   document.body.classList.toggle("drawer-open", open);
   syncScrim();
+  if (resetCoverage) renderCoveragePanel();
 }
 
 function setSidebarOpen(open) {
@@ -2735,6 +2738,8 @@ function renderEventsCalendar(dates) {
 
   const today = todayIso();
   const byDate = calendarItemsByDate(CALENDAR_DATA.data, dates);
+  const openSeats = calendarOpenSeats(dates, today);
+  openSeats.forEach((count, date) => { byDate.get(date).openSeats = count; });
   // The selected day is the toolbar date, so the arrows, Today and the date
   // picker all move it. Outside the shown month it falls back to the 1st.
   const selected = byDate.has(state.currentDate) ? state.currentDate : start;
@@ -2761,7 +2766,7 @@ function renderEventsCalendar(dates) {
 // with "+N more"; clicking a day opens it on the board. Under 700px the grid
 // becomes a week strip and a day-by-day list (CSS picks which one shows).
 const CALENDAR_UI = { filter: "all" };
-const CALENDAR_FILTERS = [["all", "All"], ["events", "Events"], ["trades", "Trades"], ["availability", "Callback"]];
+const CALENDAR_FILTERS = [["all", "All"], ["events", "Events"], ["trades", "Trades"], ["availability", "Callback"], ["open-ot", "Open OT"]];
 
 // "A Tour", "B shift tour"...: the events mailbox repeats the platoon on duty as
 // an all-day event every day. The A/B/C chip already says it, so these were
@@ -2781,6 +2786,24 @@ function calendarTradeLabel(trade) {
   return trade.coveredBy ? `${lastName(trade.coveredBy)} for ${lastName(trade.requester)}` : `${lastName(trade.requester)} · open`;
 }
 
+// An empty or unloaded date is not evidence that the whole roster is vacant.
+// Compute the month once; the same counts feed the grid and the phone agenda.
+function calendarOpenSeats(dates, today) {
+  const counts = new Map();
+  if (!dates.length) return counts;
+  const eligibleDates = new Set(dates.filter((date) => date >= today &&
+    Object.values(state.assignments?.[date] || {}).some((rows) => Array.isArray(rows) && rows.some((row) => row && row.id))));
+  if (!eligibleDates.size) return counts;
+  const supervisor = state.currentRole === "supervisor";
+  const me = state.currentUserId;
+  coverageGaps(dates[0], dates.length).forEach((gap) => {
+    if (!eligibleDates.has(gap.date)) return;
+    if (!supervisor && !canApplyToGap(gap, me) && !(gap.post?.applicants || []).includes(me)) return;
+    counts.set(gap.date, (counts.get(gap.date) || 0) + 1);
+  });
+  return counts;
+}
+
 // One day's items after the tour rule and the filter. Pending trades sort first
 // so an officer's eye lands on what needs approving.
 function calendarDayView(day, filter = "all") {
@@ -2790,6 +2813,7 @@ function calendarDayView(day, filter = "all") {
     events: show("events") ? (day?.events || []).filter((event) => !isShiftTourEvent(event)) : [],
     trades: show("trades") ? [...(day?.trades || [])].sort((a, b) => order[calendarTradeState(a)] - order[calendarTradeState(b)]) : [],
     availability: show("availability") ? day?.availability || [] : [],
+    openSeats: show("open-ot") ? day?.openSeats || 0 : 0,
   };
 }
 
@@ -2842,12 +2866,12 @@ function calendarGridHtml(dates, views, selected, today) {
     const callback = view.availability.length
       ? `<span class="ec-line is-avail"><span class="ec-line-time" aria-hidden="true">☎</span><span class="ec-line-text">${escapeHtml(view.availability.map((a) => `${a.label} ${a.count}`).join(" · "))}</span></span>` : "";
     const classes = `ec-day${date === today ? " is-today" : ""}${date === selected ? " is-selected" : ""}${date < today ? " is-past" : ""}`;
-    return `<button type="button" class="${classes}" data-nav-date="${date}" aria-label="Open ${escapeHtml(formatDate(date))} on the board">
+    return `<div class="${classes}"><button type="button" class="ec-day-main" data-nav-date="${date}" aria-label="Open ${escapeHtml(formatDate(date))} on the board">
         <span class="ec-day-head"><span class="ec-num">${Number(date.slice(8))}</span>${date === today ? `<span class="ec-today-tag">Today</span>` : ""}${calendarShiftChip(date)}</span>
         ${shown.join("")}
         ${more ? `<span class="ec-more">+${more} more</span>` : ""}
         ${callback ? `<span class="ec-foot">${callback}</span>` : ""}
-      </button>`;
+      </button>${view.openSeats ? calendarOpenSeatsButton(date, view.openSeats) : ""}</div>`;
   }).join("");
   const dow = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => `<div class="ec-dow">${d}</div>`).join("");
   return `<div class="ec-grid">${dow}${blanks}${cells}</div>`;
@@ -2888,11 +2912,17 @@ function calendarAvailabilityItemHtml(list) {
     </li>`;
 }
 
-function calendarDayItemsHtml(view) {
+function calendarOpenSeatsButton(date, count) {
+  const label = `${count} open OT seat${count === 1 ? "" : "s"}`;
+  return `<button type="button" class="ec-open-ot" data-calendar-coverage="${date}" aria-label="${label} on ${escapeHtml(formatDate(date))}; open Coverage">${label} ›</button>`;
+}
+
+function calendarDayItemsHtml(view, date) {
   const items = [
     ...view.events.map(calendarEventItemHtml),
     ...view.trades.map(calendarTradeItemHtml),
     ...(view.availability.length ? [calendarAvailabilityItemHtml(view.availability)] : []),
+    ...(view.openSeats ? [`<li class="ec-item is-open-ot">${calendarOpenSeatsButton(date, view.openSeats)}</li>`] : []),
   ];
   return items.length ? `<ul class="ec-items">${items.join("")}</ul>` : `<p class="ec-empty">Nothing scheduled.</p>`;
 }
@@ -2906,7 +2936,7 @@ function calendarAgendaHtml(dates, views, selected, today) {
   const week = Array.from({ length: 7 }, (_, i) => addDays(sunday, i));
   const strip = week.map((date) => {
     const view = views.get(date);
-    const dots = view ? [view.events.length && "is-event", view.trades.length && "is-trade", view.availability.length && "is-avail"].filter(Boolean) : [];
+    const dots = view ? [view.events.length && "is-event", view.trades.length && "is-trade", view.availability.length && "is-avail", view.openSeats && "is-open-ot"].filter(Boolean) : [];
     const classes = `ec-strip-day${date === selected ? " is-selected" : ""}${date === today ? " is-today" : ""}${view ? "" : " is-other-month"}`;
     return `<button type="button" class="${classes}" data-cal-select="${date}" aria-pressed="${date === selected}" aria-label="${escapeHtml(formatDate(date))}">
         <span class="ec-strip-dow">${"SMTWTFS"[new Date(`${date}T12:00:00`).getDay()]}</span>
@@ -2919,7 +2949,7 @@ function calendarAgendaHtml(dates, views, selected, today) {
       <section class="ec-agenda-day${date === selected ? " is-selected" : ""}">
         <h4>${date === today ? "Today · " : ""}${escapeHtml(formatDate(date).replace(/, \d{4}$/, ""))} ${calendarShiftChip(date)}
           <button type="button" class="ec-agenda-open" data-nav-date="${date}">Open day ›</button></h4>
-        ${calendarDayItemsHtml(views.get(date))}
+        ${calendarDayItemsHtml(views.get(date), date)}
       </section>`).join("");
   return `<div class="ec-agenda">
       <div class="ec-strip">${strip}</div>
@@ -2927,7 +2957,22 @@ function calendarAgendaHtml(dates, views, selected, today) {
     </div>`;
 }
 
+function openCalendarCoverage(date) {
+  state.coverageShift = "all";
+  state.coverageStartDate = date;
+  state.coverageOpenDates = [date];
+  renderCoveragePanel();
+  selectDrawerTab("coverage");
+  setDrawerOpen(true);
+  const summary = dom["coverage-list"]?.querySelector(`[data-coverage-date="${date}"] summary`);
+  summary?.scrollIntoView?.({ block: "nearest" });
+  summary?.focus?.();
+}
+
 function attachCalendarSelectEvents(root) {
+  root?.querySelectorAll("[data-calendar-coverage]").forEach((button) => {
+    button.addEventListener("click", () => openCalendarCoverage(button.dataset.calendarCoverage));
+  });
   root?.querySelectorAll("[data-cal-select]").forEach((button) => {
     button.addEventListener("click", () => {
       state.currentDate = button.dataset.calSelect;
@@ -5819,7 +5864,8 @@ function renderCoveragePanel() {
     : (ROTATION_PLATOONS.includes(filter) ? filter : null);
   renderCoverageShiftOptions(myShift);
 
-  const allGaps = coverageGaps(todayIso(), days);
+  const coverageStart = state.coverageStartDate || todayIso();
+  const allGaps = coverageGaps(coverageStart, days);
   const gaps = wantShift ? allGaps.filter((g) => getShiftForDate(g.date) === wantShift) : allGaps;
 
   const visible = isSupervisor
@@ -5828,9 +5874,10 @@ function renderCoveragePanel() {
 
   if (dom["coverage-summary"]) {
     const scope = wantShift ? `${wantShift} shift` : "all platoons";
+    const rangeLabel = state.coverageStartDate ? `${days} days starting ${formatDate(coverageStart)}` : `next ${days} days`;
     dom["coverage-summary"].textContent = isSupervisor
-      ? `${gaps.length} unfilled seat${gaps.length === 1 ? "" : "s"} • ${scope} • next ${days} days.`
-      : `${visible.length} shift${visible.length === 1 ? "" : "s"} you qualify for • ${scope} • next ${days} days.`;
+      ? `${gaps.length} unfilled seat${gaps.length === 1 ? "" : "s"} • ${scope} • ${rangeLabel}.`
+      : `${visible.length} shift${visible.length === 1 ? "" : "s"} you qualify for • ${scope} • ${rangeLabel}.`;
   }
 
   if (!visible.length) {
