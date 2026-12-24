@@ -9557,15 +9557,18 @@ function offRowHtml(person, unit, date, isSupervisor, showUnit) {
     : `${windowLabel(blk, unit)} · ${durationLabel(blk.end - blk.start)}`;
   const note = person._offNote ? ` — ${escapeHtml(person._offNote)}` : "";
   const from = showUnit ? ` · from ${escapeHtml(unit.name)}` : "";
+  // A light-duty row gets no ×, because it is derived from the member's dates
+  // rather than entered here. The reason sits in the detail text, AFTER the name:
+  // as its own no-shrink item it squeezed the name off the narrow Bench.
+  const derived = person._derivedLightDuty ? " (set by their light-duty dates)" : "";
   return `<div class="off-row">
         <span class="off-chip">${escapeHtml(person._off)}</span>
-        <span class="off-who" title="${escapeHtml(person.name)} — ${escapeHtml(absenceLabel(person._off))}"><strong>${escapeHtml(person.name)}</strong>
-          <small>${escapeHtml(absenceLabel(person._off))} · ${span}${note}${from}</small></span>
+        <span class="off-who" title="${escapeHtml(person.name)} — ${escapeHtml(absenceLabel(person._off))}${derived}"><strong>${escapeHtml(person.name)}</strong>
+          <small>${escapeHtml(absenceLabel(person._off))}${derived} · ${span}${note}${from}</small></span>
         ${isSupervisor && !person._derivedLightDuty ? `<button class="button button-secondary button-small"
           data-remove-assignment="${person.id}" data-remove-date="${date}"
           data-remove-unit="${unit.id}" data-remove-start="${blk.start}"
           aria-label="Clear time off for ${escapeHtml(person.name)}">×</button>` : ""}
-        ${person._derivedLightDuty ? `<small class="off-derived">set by their light-duty dates</small>` : ""}
       </div>`;
 }
 

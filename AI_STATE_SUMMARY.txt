@@ -405,3 +405,5 @@ EXPIRED CARDS CLOSE SEATS (2026-12-24): state.certificationLimits = {employeeId:
 (members get their own). certSeatBlock(emp, unit, role, date) returns the reason or ""; it guards pickers, moves, swaps, bench,
 overtime and awards, template pushes (already lapsed only) and marks people already seated. Trades only warn. The server refuses the
 save with code "certification_expired". License seats: Driver, Engineer, Medic EMT, Batt ICT, MOF. Mirror of scheduler/certifications.py seat_needs(). Tests: tests/certification-seats.test.js.
+
+2026-12-24 — Light-duty names on the Bench: offRowHtml() puts "(set by their light-duty dates)" in the row's detail text after the name (and in the tooltip) instead of a separate no-shrink .off-derived item, which hid the name in the narrow Off this tour list. Display only; no state change. Tests: tests/light-duty-name.test.js.
