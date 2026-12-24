@@ -1,5 +1,10 @@
 web-scheduler quick preload (app.js)
 
+SIGN-IN LOST (2026-12-19): with MSAL + schedulerApiScopes set, schedulerApiHeaders() never sends a bare request;
+a failed silent renewal throws authExpired and shows #signin-lost-banner ("Sign in again" -> acquireTokenPopup, then
+resend saveWaitingForSignIn or refresh). loadRemoteStateAfterAuth() returns true/false and setAuthFromToken runs only
+after a real load. GET /state/ times out at 45s. tests/signin-recovery.test.js.
+
 PARAMEDIC ROTATION BALANCE (2026-12-17): Admin -> Rotation tab (data-tab="rotation", wide like Accountability).
 GET /api/scheduler/rotation-balance/?fy=2027&includeOvertime=1[&employee=ID] (server: scheduler/rotation_balance.py;
 officers get scope "all", members scope "self" = own row) and .../export.csv (officers, audited). The server picks who
