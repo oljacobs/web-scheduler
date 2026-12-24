@@ -4116,3 +4116,33 @@ button.ec-day:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .ec-item.is-open-ot { padding: 0; }
 .ec-filter { flex-wrap: wrap; }
 .ec-filter-btn { min-height: 44px; }
+
+/* Certifications screen. */
+#certs-surface { display: grid; gap: 20px; }
+#certs-surface.hidden { display: none; }
+#certs-surface h3 { margin: 0 0 8px; }
+.cert-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 14px; align-items: start; }
+.cert-card { min-width: 0; padding: 14px; border: 1px solid rgba(141, 154, 184, 0.28); border-radius: 12px; }
+.cert-card h4 { margin: 0; font-size: 1rem; }
+.cert-card-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.cert-form { display: grid; gap: 12px; margin-top: 8px; }
+.cert-card.cert-form { margin-top: 0; }
+.cert-form label { display: grid; gap: 4px; min-width: 0; }
+.cert-form input, .cert-form select { width: 100%; min-width: 0; min-height: 44px; }
+.cert-form .button, .cert-actions .button { min-height: 44px; }
+.cert-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+#certs-surface summary { display: flex; align-items: center; min-height: 44px; color: var(--accent-strong); font-weight: 700; cursor: pointer; }
+.cert-link { padding: 4px 0; border: 0; background: none; color: var(--accent-strong); font: inherit; font-weight: 700; text-decoration: underline; cursor: pointer; }
+.cert-sent-back { color: #ffb2ba; }
+.cert-table { width: 100%; border-collapse: collapse; }
+.cert-table th, .cert-table td { padding: 10px 8px; border-bottom: 1px solid rgba(141, 154, 184, 0.2); text-align: left; vertical-align: top; }
+.cert-table thead th { color: var(--muted); font-size: 0.8rem; }
+.cert-table td .helper-text { display: block; margin-top: 4px; }
+@media (max-width: 700px) {
+  .cert-table thead { display: none; }
+  .cert-table tr { display: block; padding: 10px 0; border-bottom: 1px solid rgba(141, 154, 184, 0.2); }
+  .cert-table tbody th, .cert-table td { display: flex; justify-content: space-between; gap: 10px; padding: 5px 0; border: 0; }
+  .cert-table td::before { content: attr(data-label); color: var(--muted); }
+  .cert-table td > div { text-align: right; }
+}
+#certs-surface .cert-grid, #cert-roster .cert-actions + .helper-text { margin-top: 12px; }

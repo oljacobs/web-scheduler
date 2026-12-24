@@ -49,10 +49,10 @@
               </div>
               <span id="auth-role-badge" class="badge badge-soft">Department access</span>
             </div>
+            <button id="surface-certs-btn" class="nav-menu-item">Certifications</button>
             <button id="surface-admin-btn" class="nav-menu-item">Admin settings</button>
             <button id="print-btn" class="nav-menu-item">Print / save PDF</button>
             <button id="notify-btn" class="nav-menu-item">Email daily digest</button>
-            <a class="nav-menu-item" href="https://checklist.d7fr.org/certifications/" target="_blank" rel="noopener">My certifications ↗</a>
             <a class="nav-menu-item" href="https://hub.d7fr.org" target="_blank" rel="noopener">Department hub ↗</a>
             <button id="sign-out-btn" class="nav-menu-item nav-menu-signout">Sign out</button>
           </div>
@@ -161,6 +161,9 @@
             <div class="schedule-container" id="schedule-container"></div>
           </section>
         </section>
+
+        <!-- Driver license, NREMT and Texas cards. Filled by renderCertifications(). -->
+        <section id="certs-surface" class="surface-view hidden" aria-label="Certifications"></section>
 
         <section id="admin-surface" class="surface-view hidden">
           <section class="admin-grid">

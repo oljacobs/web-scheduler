@@ -240,7 +240,7 @@ function cacheDom() {
     "rotation-fy", "rotation-include-ot", "rotation-platoon", "load-rotation-btn", "export-rotation-btn", "rotation-message", "rotation-list", "rotation-detail",
     "snapshot-report-start", "snapshot-report-end", "snapshot-report-kind", "load-snapshot-report-btn", "capture-snapshot-btn", "snapshot-report-message", "snapshot-report-summary", "snapshot-report-list",
     "tool-drawer", "drawer-badge", "reserve-panel",
-    "surface-schedule-btn", "surface-admin-btn", "schedule-surface", "admin-surface",
+    "surface-schedule-btn", "surface-admin-btn", "surface-certs-btn", "schedule-surface", "admin-surface", "certs-surface",
   ];
   ids.forEach((id) => {
     dom[id] = document.getElementById(id);
@@ -384,6 +384,11 @@ function wireEvents() {
     render();
     persistAppState("Workspace switched");
   });
+  dom["surface-certs-btn"]?.addEventListener("click", openCertifications);
+  dom["certs-surface"]?.addEventListener("click", onCertificationClick);
+  dom["certs-surface"]?.addEventListener("submit", onCertificationSubmit);
+  // Alert emails link straight here. Already open in this tab: no page load happens.
+  window.addEventListener("hashchange", () => { if (state.isAuthenticated) openCertificationsFromLink(); });
   dom.surfaceButtons.admin.addEventListener("click", () => {
     if (!canAccessAdmin()) {
       showToast("Supervisor sign-in is required for admin tools.", "error");
@@ -1706,13 +1711,20 @@ function renderSurfaceState() {
   if (!adminAllowed && state.activeSurface === "admin") {
     state.activeSurface = "schedule";
   }
+  if (!certificationsAvailable() && state.activeSurface === "certs") state.activeSurface = "schedule";
   dom.surfaceButtons.schedule.classList.toggle("is-active", state.activeSurface === "schedule");
   dom.surfaceButtons.admin.classList.toggle("is-active", state.activeSurface === "admin");
   // Admin settings lives in the More menu; crew never see it rather than seeing
   // a dead item. More reads as "you are here" while admin settings are open.
   dom.surfaceButtons.admin.hidden = !adminAllowed;
   dom.surfaceButtons.admin.classList.toggle("is-current", state.activeSurface === "admin");
-  document.getElementById("nav-more-toggle")?.classList.toggle("is-current", state.activeSurface === "admin");
+  document.getElementById("nav-more-toggle")?.classList.toggle("is-current", state.activeSurface !== "schedule");
+  if (dom["surface-certs-btn"]) {
+    dom["surface-certs-btn"].hidden = !certificationsAvailable();
+    dom["surface-certs-btn"].classList.toggle("is-current", state.activeSurface === "certs");
+  }
+  dom["certs-surface"]?.classList.toggle("hidden", state.activeSurface !== "certs");
+  syncCertifications();
   dom["schedule-surface"].classList.toggle("hidden", state.activeSurface !== "schedule");
   dom["admin-surface"].classList.toggle("hidden", state.activeSurface !== "admin");
 }
@@ -5718,6 +5730,7 @@ async function setAuthFromToken(accessToken, account) {
   state.isAuthenticated = true;
   // Not awaited: the Day view chips and self-view fill in when it lands; sign-in never waits on it.
   loadRotationBalance();
+  openCertificationsFromLink();
   if (usesSchedulerApi() && state.currentRole === "supervisor") {
     const recorded = baselineDisplayedSeatRoles();
     if (recorded) {
@@ -7421,6 +7434,249 @@ async function saveOvertimeSignup(seat, action) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.detail || "Could not save your sign-up. Try again.");
   await refreshTargetedSchedulerState();
+}
+
+// ─── Certifications ──────────────────────────────────────────────────────────
+// Driver license, NREMT and Texas cards. The server owns the records and the rules
+// (scheduler/certifications.py); nothing here goes into the saved schedule state.
+// The screen is redrawn only when its own data changes, never by render(), so a
+// background refresh cannot wipe a half-filled form.
+const CERTS = { user: null, status: "idle", data: null, error: "", show: "", busy: false };
+const CERT_FILTERS = [["", "Everyone"], ["expired", "Expired"], ["expiring", "Expiring in 60 days"], ["missing", "Missing"]];
+const CERT_BADGES = { current: "badge-success", expiring: "badge-warning", expired: "badge-danger", none: "badge-soft" };
+
+function certificationsApiUrl(path = "") {
+  return `${window.APP_CONFIG.schedulerApiUrl.replace(/\/$/, "")}/api/scheduler/certifications/${path}`;
+}
+
+function certificationsAvailable() {
+  return Boolean(state.isAuthenticated && usesSchedulerApi());
+}
+
+function openCertifications() {
+  if (!certificationsAvailable()) return;
+  state.activeSurface = "certs";
+  CERTS.status = "idle";   // opening the screen always shows fresh records
+  render();
+}
+
+function openCertificationsFromLink() {
+  if (window.location.hash !== "#certifications") return;
+  window.history?.replaceState?.(null, "", window.location.pathname + window.location.search);
+  openCertifications();
+}
+
+function syncCertifications() {
+  // Another person signing in on the same screen must never see the last one's cards.
+  if (CERTS.user !== state.currentUserId || !state.isAuthenticated) {
+    Object.assign(CERTS, { user: state.currentUserId, status: "idle", data: null, error: "", show: "", busy: false });
+    if (dom["certs-surface"]) dom["certs-surface"].innerHTML = "";
+  }
+  if (state.activeSurface === "certs" && CERTS.status === "idle") loadCertifications();
+}
+
+async function certificationRequest(path, options = {}) {
+  const headers = await schedulerApiHeaders();
+  // The browser sets the multipart boundary itself.
+  if (typeof FormData !== "undefined" && options.body instanceof FormData) delete headers["Content-Type"];
+  const response = await fetch(certificationsApiUrl(path), { ...options, headers });
+  if (!response.ok) {
+    const problem = await response.json().catch(() => ({}));
+    throw new Error(problem.detail || "Certifications could not be reached. Try again.");
+  }
+  return response;
+}
+
+async function loadCertifications() {
+  const user = state.currentUserId;
+  CERTS.status = "loading";
+  renderCertifications();
+  try {
+    const data = await (await certificationRequest("")).json();
+    if (CERTS.user !== user) return;
+    Object.assign(CERTS, { status: "ready", data, error: "" });
+  } catch (error) {
+    if (CERTS.user !== user) return;
+    Object.assign(CERTS, { status: "error", error: error.message });
+  }
+  renderCertifications();
+}
+
+function certDate(iso) {
+  return new Date(`${iso}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+}
+
+function certBadge(key, words) {
+  return `<span class="badge ${CERT_BADGES[key] || "badge-soft"}">${escapeHtml(words)}</span>`;
+}
+
+function certViewButton(record, text = "View card") {
+  return record?.hasPhoto ? `<button type="button" class="cert-link" data-cert-photo="${Number(record.id)}">${text}</button>` : "";
+}
+
+function certLevelOptions(levels) {
+  return levels.map((l) => `<option value="${escapeHtml(l.value)}">${escapeHtml(l.label)}</option>`).join("");
+}
+
+function certFileInput(label, required) {
+  return `<label>${label}<input type="file" name="photo" accept="image/*,application/pdf"${required ? " required" : ""}></label>`;
+}
+
+function myCertCardHtml(card, levels) {
+  const { verified, pending, sentBack } = card;
+  return `<section class="cert-card">
+      <div class="cert-card-top"><h4>${escapeHtml(card.label)}</h4>${certBadge(card.standing, card.words)}</div>
+      ${verified ? `<p class="helper-text">${verified.level ? `${escapeHtml(verified.level)} · ` : ""}Expires ${certDate(verified.expiresOn)} ${certViewButton(verified)}</p>` : ""}
+      ${pending ? `<p class="helper-text"><strong>Waiting for an officer.</strong> Expires ${certDate(pending.expiresOn)} ${certViewButton(pending)}</p>` : ""}
+      ${sentBack ? `<p class="cert-sent-back"><strong>Sent back:</strong> ${escapeHtml(sentBack.reviewNote)}</p>` : ""}
+      <details${sentBack ? " open" : ""}>
+        <summary>${verified || pending ? "Hand in a new card" : "Hand in this card"}</summary>
+        <form class="cert-form" data-cert-form="mine">
+          <input type="hidden" name="kind" value="${escapeHtml(card.kind)}">
+          ${card.hasLevel ? `<label>Level on the card<select name="level" required><option value="">Pick one</option>${certLevelOptions(levels)}</select></label>` : ""}
+          <label>Expiration date<input type="date" name="expiresOn" required></label>
+          ${card.photo ? certFileInput("Photo or PDF of the card", true) : `<p class="helper-text">No photo needed. Show an officer the card so they can check the date.</p>`}
+          <button class="button button-primary" type="submit">Hand in</button>
+        </form>
+      </details>
+    </section>`;
+}
+
+function certWaitingHtml(item) {
+  return `<form class="cert-card cert-form" data-cert-form="review" data-cert-id="${Number(item.id)}">
+      <div><h4>${escapeHtml(item.name)}</h4>
+        <p class="helper-text">${escapeHtml(item.label)}${item.level ? ` · ${escapeHtml(item.level)}` : ""} · ${item.hasPhoto ? certViewButton(item) : "No photo, ask to see the card"}</p></div>
+      ${item.own ? `<p class="helper-text">This one is yours. Another officer has to check it.</p>` : `
+      <label>Expiration date<input type="date" name="expiresOn" value="${escapeHtml(item.expiresOn)}" required></label>
+      <label>If sending back, what needs fixing?<input type="text" name="note" maxlength="300"></label>
+      <div class="cert-actions"><button class="button button-primary" type="submit" value="verify">Verify</button>
+        <button class="button button-secondary" type="submit" value="reject">Send back</button></div>`}
+    </form>`;
+}
+
+function certRosterHtml(roster, show) {
+  const rows = roster.filter((row) => !show || row[show]);
+  const filters = CERT_FILTERS.map(([key, label]) => {
+    const count = key ? roster.filter((row) => row[key]).length : roster.length;
+    return `<button type="button" class="button ${key === show ? "button-primary" : "button-secondary"}" data-cert-show="${key}" aria-pressed="${key === show}">${label} (${count})</button>`;
+  }).join("");
+  const body = rows.map((row) => `<tr><th scope="row">${escapeHtml(row.name)} ${row.missing ? `<span class="badge badge-danger">Missing</span>` : ""}</th>
+      ${row.cells.map((cell) => `<td data-label="${escapeHtml(cell.label)}"><div>${certBadge(cell.standing, cell.words)}
+        ${cell.record ? `<span class="helper-text">${certDate(cell.record.expiresOn)} ${certViewButton(cell.record, "View")}</span>` : ""}</div></td>`).join("")}</tr>`).join("");
+  return `<div class="cert-actions" role="group" aria-label="Show">${filters}</div>
+    <p class="helper-text">Missing means a driver/engineer with no license on file, or an EMT or paramedic with neither NREMT nor Texas on file.</p>
+    ${rows.length ? `<table class="cert-table"><thead><tr><th scope="col">Member</th>${rows[0].cells.map((c) => `<th scope="col">${escapeHtml(c.label)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table>`
+      : `<p class="helper-text">Nobody here.</p>`}`;
+}
+
+function certOfficerHtml(data) {
+  const people = data.roster.filter((row) => !row.self);
+  const kinds = data.roster[0]?.cells || [];
+  return `<section class="panel"><h3>Waiting to be checked (${data.waiting.length})</h3>
+      ${data.waiting.length ? `<p class="helper-text">Compare the date with the card. Correct it here if it's off, then verify.</p>
+        <div class="cert-grid">${data.waiting.map(certWaitingHtml).join("")}</div>` : `<p class="helper-text">Nothing is waiting.</p>`}</section>
+    <section class="panel"><h3>Everyone</h3><div id="cert-roster">${certRosterHtml(data.roster, CERTS.show)}</div></section>
+    <section class="panel"><details><summary>Enter a card for someone</summary>
+      <p class="helper-text">Use this when you have the card in front of you. It counts right away.</p>
+      <form class="cert-form cert-grid" data-cert-form="entry">
+        <label>Member<select name="employeeId" required><option value="">Pick one</option>${people.map((p) => `<option value="${escapeHtml(p.employeeId)}">${escapeHtml(p.name)}</option>`).join("")}</select></label>
+        <label>Card<select name="kind" required>${kinds.map((k) => `<option value="${escapeHtml(k.kind)}">${escapeHtml(k.label)}</option>`).join("")}</select></label>
+        <label>Level (NREMT and Texas)<select name="level"><option value="">Not needed</option>${certLevelOptions(data.levels)}</select></label>
+        <label>Expiration date<input type="date" name="expiresOn" required></label>
+        ${certFileInput(kinds.some((k) => k.kind === "driver_license" && !k.photo) ? "Photo or PDF (optional, not for licenses)" : "Photo or PDF (optional)", false)}
+        <div class="cert-actions"><button class="button button-primary" type="submit">Save</button></div>
+      </form></details></section>`;
+}
+
+function renderCertifications() {
+  const root = dom["certs-surface"];
+  if (!root) return;
+  const { status, data, error } = CERTS;
+  const heading = `<div class="panel-heading"><div><h2>Certifications</h2>
+      <p class="helper-text">Hand in each card when you get it or renew it. It counts once an officer has checked the date.</p></div></div>`;
+  if (status === "error") {
+    root.innerHTML = `<section class="panel">${heading}<p role="alert">${escapeHtml(error)}</p><button type="button" class="button button-secondary" data-cert-retry>Try again</button></section>`;
+    return;
+  }
+  if (!data) {
+    root.innerHTML = `<section class="panel">${heading}<p class="helper-text" role="status">Loading certifications…</p></section>`;
+    return;
+  }
+  root.innerHTML = `<section class="panel">${heading}${data.mine
+      ? `<div class="cert-grid">${data.mine.map((card) => myCertCardHtml(card, data.levels)).join("")}</div>`
+      : `<p class="helper-text">Your account isn't matched to anyone on the roster. Ask IT to check the email on your roster record.</p>`}</section>
+    ${data.officer ? certOfficerHtml(data) : ""}`;
+}
+
+async function openCertificationPhoto(id) {
+  // Opened before the wait: browsers block a tab opened after one.
+  const tab = window.open("", "_blank");
+  try {
+    const file = await (await certificationRequest(`${id}/photo/`)).blob();
+    const url = URL.createObjectURL(file);
+    if (tab) tab.location.href = url; else window.location.href = url;
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (error) {
+    tab?.close();
+    showToast(error.message, "error");
+  }
+}
+
+function onCertificationClick(event) {
+  const photo = event.target.closest("[data-cert-photo]");
+  if (photo) { openCertificationPhoto(photo.dataset.certPhoto); return; }
+  if (event.target.closest("[data-cert-retry]")) { loadCertifications(); return; }
+  const filter = event.target.closest("[data-cert-show]");
+  if (!filter) return;
+  // Only the list is redrawn, so a half-filled form above it survives.
+  CERTS.show = filter.dataset.certShow;
+  const list = document.getElementById("cert-roster");
+  list.innerHTML = certRosterHtml(CERTS.data.roster, CERTS.show);
+  list.querySelector(`[data-cert-show="${CERTS.show}"]`)?.focus();
+}
+
+async function onCertificationSubmit(event) {
+  const form = event.target.closest("[data-cert-form]");
+  if (!form) return;
+  event.preventDefault();
+  if (CERTS.busy) return;
+  const user = CERTS.user;
+  const type = form.dataset.certForm;
+  const fields = new FormData(form);
+  const buttons = [...form.querySelectorAll("button")];
+  let request;
+  let done = "Handed in. It counts once an officer has checked it.";
+  if (type === "review") {
+    const decision = event.submitter?.value === "reject" ? "reject" : "verify";
+    const note = String(fields.get("note") || "").trim();
+    if (decision === "reject" && !note) {
+      showToast("Say what needs fixing so the member knows.", "error");
+      form.querySelector('[name="note"]')?.focus();
+      return;
+    }
+    request = [`${form.dataset.certId}/review/`, { method: "POST", body: JSON.stringify({ decision, note, expiresOn: fields.get("expiresOn") }) }];
+    done = decision === "verify" ? "Verified." : "Sent back.";
+  } else {
+    // An empty file field still sends an empty file, which the server would refuse.
+    if (!fields.get("photo")?.size) fields.delete("photo");
+    request = ["", { method: "POST", body: fields }];
+    if (type === "entry") done = "Saved. It counts now.";
+  }
+  CERTS.busy = true;
+  buttons.forEach((button) => { button.disabled = true; });
+  try {
+    const data = await (await certificationRequest(...request)).json();
+    if (CERTS.user !== user) return;
+    Object.assign(CERTS, { status: "ready", data, error: "" });
+    renderCertifications();
+    showToast(done, "success");
+  } catch (error) {
+    // The form stays as typed so nothing has to be entered twice.
+    if (CERTS.user === user) showToast(error.message, "error");
+  } finally {
+    if (CERTS.user === user) CERTS.busy = false;
+    buttons.forEach((button) => { button.disabled = false; });
+  }
 }
 
 // Employee self-service. Works whether or not the gap has been announced.
