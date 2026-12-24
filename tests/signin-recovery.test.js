@@ -85,3 +85,61 @@ test("a save that fails on sign-in is kept for after the person signs in again",
   assert.equal(run("saveWaitingForSignIn"), true);
   assert.match(run("state.persistence.status"), /Not saved: your sign-in expired/);
 });
+
+// ─── Refresh with a remembered sign-in ───────────────────────────────────────
+function setupRestore({ silentFails = false, stateResponse, graphOk = true } = {}) {
+  const ctx = setup({ silentFails });
+  const make = () => ({ textContent: "", hiddenNow: false,
+    classList: { toggle(_name, on) { this.owner.hiddenNow = on; } } });
+  const els = {};
+  ["auth-message", "auth-signed-out", "access-gate-title", "access-gate-detail"].forEach((id) => {
+    els[id] = make(); els[id].classList.owner = els[id];
+  });
+  ctx.run("globalThis").__els = els;
+  ctx.run("globalThis").__fetch = async (url) => {
+    if (url.includes("graph.microsoft.com")) return { ok: graphOk, status: graphOk ? 200 : 503, json: async () => ({}) };
+    return stateResponse;
+  };
+  ctx.run(`Object.assign(dom, globalThis.__els); fetch = globalThis.__fetch;
+    window.APP_CONFIG.msalConfig = {};
+    window.msal = msal = { PublicClientApplication: function () { return { ...globalThis.__msal, initialize: async () => {} }; } };
+    applyPersistedState = () => {}; rememberServerBase = () => {}; loadCallbackSettings = async () => {};
+    loadCallbackAvailability = async () => {};`);
+  return { ...ctx, els };
+}
+
+test("a refresh shows loading, not Sign in, until the schedule arrives", async () => {
+  let send;
+  const { run, els } = setupRestore({ stateResponse: new Promise((resolve) => { send = resolve; }) });
+  run("setAuthFromToken = async () => { state.isAuthenticated = true; }");
+  const done = run("initMsal()");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(els["auth-signed-out"].hiddenNow, true, "no Sign in button while loading");
+  assert.match(els["access-gate-title"].textContent, /Loading the schedule/);
+  send({ ok: true, status: 200, json: async () => ({ stateVersion: 1 }) });
+  await done;
+  assert.equal(run("state.isAuthenticated"), true);
+  assert.equal(run("signInBusy"), false);
+});
+
+test("a server failure on refresh says so and does not claim the sign-in expired", async () => {
+  const { run, els } = setupRestore({ stateResponse: { ok: false, status: 503, json: async () => ({}) } });
+  await run("initMsal()");
+  assert.equal(els["auth-signed-out"].hiddenNow, false);
+  assert.match(els["access-gate-detail"].textContent, /still signed in/);
+});
+
+test("a failed profile read after sign-in is reported, not swallowed", async () => {
+  const { run, els } = setupRestore({ graphOk: false,
+    stateResponse: { ok: true, status: 200, json: async () => ({ stateVersion: 1 }) } });
+  await run("initMsal()");
+  assert.equal(run("state.isAuthenticated"), false);
+  assert.match(els["access-gate-detail"].textContent, /could not finish/);
+});
+
+test("a genuinely expired sign-in brings the Sign in button back", async () => {
+  const { run, els } = setupRestore({ silentFails: true });
+  await run("initMsal()");
+  assert.equal(els["auth-signed-out"].hiddenNow, false);
+  assert.match(els["access-gate-detail"].textContent, /expired/);
+});

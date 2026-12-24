@@ -82,7 +82,7 @@ textarea {
 
 .access-gate {
   position: sticky;
-  top: 14px;
+  top: 96px; /* clears the sticky top bar */
   z-index: 5;
   border-color: rgba(255, 209, 102, 0.28);
   background: linear-gradient(135deg, rgba(20, 40, 63, 0.98), rgba(10, 28, 49, 0.98));
@@ -2310,6 +2310,7 @@ textarea:disabled {
     padding: 8px 10px;
   }
 
+  .access-gate { top: 14px; } /* the top bar scrolls away here */
   .masthead-brand { gap: 9px; }
   .scramble { width: 44px; height: 43px; }
   .masthead-eyebrow { font-size: 0.52rem; letter-spacing: 0.12em; }

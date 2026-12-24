@@ -631,6 +631,7 @@ On an ADMIN unit the picker groups the admin platoon FIRST and labels nothing "o
 
 Auth flow (MSAL):
 initMsal() silent (accts) -> loadRemoteStateAfterAuth() -> setAuthFromToken()
+  signInBusy while restoring/loading: renderAccessGate() shows "Loading the schedule..." and NO Sign in button.
 handleMsalLogin() popup -> loadRemoteStateAfterAuth() -> setAuthFromToken() -> render (NO save in API mode)
   API data needs a token, so it loads AFTER sign-in; hydrateAppState starts EMPTY in API mode and NEVER
   saves at startup (prevents empty state overwriting the server). Supabase mode unchanged.
