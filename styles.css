@@ -4145,5 +4145,13 @@ button.ec-day:focus-visible { outline: 2px solid var(--accent); outline-offset: 
   .cert-table td::before { content: attr(data-label); color: var(--muted); }
   .cert-table td > div { text-align: right; }
 }
+#certs-surface .cert-subhead { margin: 20px 0 4px; font-size: 1.05rem; }
+.cert-add { margin-top: 12px; }
+.cert-others { display: grid; gap: 6px; }
+.cert-steps, .cert-plan { margin: 8px 0; padding-left: 1.3rem; }
+.cert-steps li, .cert-plan li { margin: 4px 0; overflow-wrap: anywhere; }
+.cert-plan { max-height: 22rem; overflow: auto; }
+.cert-form .cert-check { display: flex; gap: 10px; align-items: flex-start; }
+.cert-form .cert-check input { flex: none; width: 22px; min-height: 22px; margin: 0; }
 #certs-surface .cert-grid, #cert-roster .cert-actions + .helper-text { margin-top: 12px; }
 .seat-cert-flag { display: block; font-size: 0.75rem; font-weight: 700; color: #ffb4b4; }

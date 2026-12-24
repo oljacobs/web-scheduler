@@ -22,6 +22,7 @@ function setup(answer = () => ({ ok: true, json: async () => DATA })) {
   class FormData {
     constructor(form) { this.map = new Map(Object.entries(form?.fields || {})); }
     get(k) { return this.map.has(k) ? this.map.get(k) : null; }
+    set(k, v) { this.map.set(k, v); }
     delete(k) { this.map.delete(k); }
   }
   const ctx = {
@@ -144,4 +145,46 @@ test("the alert link opens the screen, and other links do not", () => {
   assert.equal(run("state.activeSurface"), "schedule");
   run(`window.location.hash = "#certifications"; openCertificationsFromLink()`);
   assert.equal(run("state.activeSurface"), "certs");
+});
+
+const PLAN = { digest: "abc", cards: 1, members: 1, same: 2, expiredLeftOut: 1, closes: [], items: [
+  { row: 2, name: "Pat <x>", label: "ACLS", action: "add", note: "", cardId: "", expiresOn: "2028-01-31", was: null },
+  { row: 3, name: "Sam", label: "NREMT", action: "left", note: "Expired. Left out so it doesn't close ambulance seats.", cardId: "", expiresOn: "2026-01-31", was: null }] };
+
+test("tracked cards sit apart: on file as cards, the rest in a picker, a badge on the roster", async () => {
+  const acls = { kind: "acls", label: "ACLS", standing: "none", words: "Not on file", tracked: true, hasLevel: false, photo: true, verified: null, pending: null, sentBack: null };
+  const red = { ...acls, kind: "red_card", label: "Red Card", standing: "current", words: "Current", verified: record({ kind: "red_card", level: "", cardId: "<77>" }) };
+  const kinds = [{ kind: "nremt", label: "NREMT", fullName: "", tracked: false }, { kind: "acls", label: "ACLS", fullName: "Advanced Cardiac Life Support", tracked: true },
+    { kind: "red_card", label: "Red Card", fullName: "Wildland", hasId: true, tracked: true }];
+  const roster = DATA.roster.map((row) => ({ ...row, other: row.self ? [] : [{ ...red, record: red.verified }] }));
+  const { run } = setup(() => ({ ok: true, json: async () => ({ ...DATA, mine: [...DATA.mine, acls, red], kinds, roster }) }));
+  run("syncCertifications()");
+  await settle();
+  const html = run("root.innerHTML");
+  const other = html.slice(html.indexOf("Other certifications"), html.indexOf("Waiting to be checked"));
+  assert.match(other, /<h4>Red Card<\/h4>[\s\S]*ID &lt;77&gt;/);
+  assert.doesNotMatch(other, /<h4>ACLS|type="file"[^>]*required/);
+  assert.match(other, /<option value="acls">ACLS \(Advanced Cardiac Life Support\)/);
+  assert.doesNotMatch(other, /<option value="(nremt|red_card)"/);
+  assert.match(html, /data-label="Other"[\s\S]*?Red Card/);
+});
+
+test("the bulk upload previews first, and only the Load button sends the digest", async () => {
+  const { ctx, run, calls } = setup((url) => ({ ok: true, json: async () => url.endsWith("import/")
+    ? (calls.length < 3 ? { plan: PLAN, ignoredColumns: ["Shoe <size>"] } : { ...DATA, loaded: { cards: 1, members: 1 } }) : DATA }));
+  run("syncCertifications()");
+  await settle();
+  const box = { innerHTML: "" };
+  ctx.document.getElementById = (id) => (id === "cert-import-plan" ? box : null);
+  ctx.ev = { target: form("import", { file: { size: 9 } }), submitter: { name: "", value: "" }, preventDefault() {} };
+  await run("onCertificationSubmit(ev)");
+  assert.equal(calls[1].options.body.get("confirm"), null);
+  assert.match(box.innerHTML, /Ready to load 1 date for 1 member[\s\S]*Shoe &lt;size&gt;[\s\S]*Left out \(1\)[\s\S]*Pat &lt;x&gt;[\s\S]*value="abc"/);
+  assert.equal(run("toasts.length"), 0);
+  ctx.ev.submitter = { name: "confirm", value: "abc" };
+  await run("onCertificationSubmit(ev)");
+  assert.equal(calls[2].options.body.get("confirm"), "abc");
+  assert.equal(run("toasts[0][0]"), "Loaded 1 date for 1 member.");
+  run("onCertificationChange(ev)");
+  assert.equal(box.innerHTML, "");
 });

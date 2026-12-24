@@ -388,6 +388,7 @@ function wireEvents() {
   dom["surface-certs-btn"]?.addEventListener("click", openCertifications);
   dom["certs-surface"]?.addEventListener("click", onCertificationClick);
   dom["certs-surface"]?.addEventListener("submit", onCertificationSubmit);
+  dom["certs-surface"]?.addEventListener("change", onCertificationChange);
   // Alert emails link straight here. Already open in this tab: no page load happens.
   window.addEventListener("hashchange", () => { if (state.isAuthenticated) openCertificationsFromLink(); });
   dom.surfaceButtons.admin.addEventListener("click", () => {
@@ -7468,7 +7469,8 @@ async function saveOvertimeSignup(seat, action) {
 }
 
 // ─── Certifications ──────────────────────────────────────────────────────────
-// Driver license, NREMT and Texas cards. The server owns the records and the rules
+// Driver license, NREMT and Texas cards, which can close seats, and "tracked" cards
+// (ACLS, Red Card and so on), which are only recorded. The server owns the records and the rules
 // (scheduler/certifications.py); nothing here goes into the saved schedule state.
 // The screen is redrawn only when its own data changes, never by render(), so a
 // background refresh cannot wipe a half-filled form.
@@ -7554,12 +7556,41 @@ function certFileInput(label, required) {
   return `<label>${label}<input type="file" name="photo" accept="image/*,application/pdf"${required ? " required" : ""}></label>`;
 }
 
+function certIdInput(value = "", label = "Red Card ID") {
+  return `<label>${label}<input type="text" name="cardId" maxlength="40" value="${escapeHtml(value)}"></label>`;
+}
+
+function certKindName(kind) {
+  return kind.fullName ? `${kind.label} (${kind.fullName})` : kind.label;
+}
+
+function certIdNote(record) {
+  return record.cardId ? `ID ${escapeHtml(record.cardId)} · ` : "";
+}
+
+function myOtherCertsHtml(cards, kinds) {
+  if (!cards.length) return "";
+  const held = cards.filter((card) => card.verified || card.pending || card.sentBack);
+  const rest = kinds.filter((kind) => kind.tracked && !held.some((card) => card.kind === kind.kind));
+  return `<h3 class="cert-subhead">Other certifications</h3>
+    <p class="helper-text">Tracked for the record only. These never keep you out of a seat.</p>
+    ${held.length ? `<div class="cert-grid">${held.map((card) => myCertCardHtml(card, [])).join("")}</div>` : ""}
+    ${rest.length ? `<details class="cert-add"><summary>Add another certification</summary>
+      <form class="cert-form cert-grid" data-cert-form="mine">
+        <label>Certification<select name="kind" required><option value="">Pick one</option>${rest.map((k) => `<option value="${escapeHtml(k.kind)}">${escapeHtml(certKindName(k))}</option>`).join("")}</select></label>
+        ${rest.some((k) => k.hasId) ? certIdInput("", "Red Card ID (Red Card only)") : ""}
+        <label>Expiration date<input type="date" name="expiresOn" required></label>
+        ${certFileInput("Photo or PDF (optional)", false)}
+        <div class="cert-actions"><button class="button button-primary" type="submit">Hand in</button></div>
+      </form></details>` : ""}`;
+}
+
 function myCertCardHtml(card, levels) {
   const { verified, pending, sentBack } = card;
   return `<section class="cert-card">
       <div class="cert-card-top"><h4>${escapeHtml(card.label)}</h4>${certBadge(card.standing, card.words)}</div>
-      ${verified ? `<p class="helper-text">${verified.level ? `${escapeHtml(verified.level)} · ` : ""}Expires ${certDate(verified.expiresOn)} ${certViewButton(verified)}</p>` : ""}
-      ${pending ? `<p class="helper-text"><strong>Waiting for an officer.</strong> Expires ${certDate(pending.expiresOn)} ${certViewButton(pending)}</p>` : ""}
+      ${verified ? `<p class="helper-text">${verified.level ? `${escapeHtml(verified.level)} · ` : ""}${certIdNote(verified)}Expires ${certDate(verified.expiresOn)} ${certViewButton(verified)}</p>` : ""}
+      ${pending ? `<p class="helper-text"><strong>Waiting for an officer.</strong> ${certIdNote(pending)}Expires ${certDate(pending.expiresOn)} ${certViewButton(pending)}</p>` : ""}
       ${sentBack ? `<p class="cert-sent-back"><strong>Sent back:</strong> ${escapeHtml(sentBack.reviewNote)}</p>` : ""}
       <details${sentBack ? " open" : ""}>
         <summary>${verified || pending ? "Hand in a new card" : "Hand in this card"}</summary>
@@ -7567,7 +7598,8 @@ function myCertCardHtml(card, levels) {
           <input type="hidden" name="kind" value="${escapeHtml(card.kind)}">
           ${card.hasLevel ? `<label>Level on the card<select name="level" required><option value="">Pick one</option>${certLevelOptions(levels)}</select></label>` : ""}
           <label>Expiration date<input type="date" name="expiresOn" required></label>
-          ${card.photo ? certFileInput("Photo or PDF of the card", true) : `<p class="helper-text">No photo needed. Show an officer the card so they can check the date.</p>`}
+          ${card.kind === "red_card" ? certIdInput((verified || pending || sentBack)?.cardId) : ""}
+          ${card.photo ? certFileInput(card.tracked ? "Photo or PDF (optional)" : "Photo or PDF of the card", !card.tracked) : `<p class="helper-text">No photo needed. Show an officer the card so they can check the date.</p>`}
           <button class="button button-primary" type="submit">Hand in</button>
         </form>
       </details>
@@ -7577,7 +7609,7 @@ function myCertCardHtml(card, levels) {
 function certWaitingHtml(item) {
   return `<form class="cert-card cert-form" data-cert-form="review" data-cert-id="${Number(item.id)}">
       <div><h4>${escapeHtml(item.name)}</h4>
-        <p class="helper-text">${escapeHtml(item.label)}${item.level ? ` · ${escapeHtml(item.level)}` : ""} · ${item.hasPhoto ? certViewButton(item) : "No photo, ask to see the card"}</p></div>
+        <p class="helper-text">${escapeHtml(item.label)}${item.level ? ` · ${escapeHtml(item.level)}` : ""}${item.cardId ? ` · ID ${escapeHtml(item.cardId)}` : ""} · ${item.hasPhoto ? certViewButton(item) : "No photo, ask to see the card"}</p></div>
       ${item.own ? `<p class="helper-text">This one is yours. Another officer has to check it.</p>` : `
       <label>Expiration date<input type="date" name="expiresOn" value="${escapeHtml(item.expiresOn)}" required></label>
       <label>If sending back, what needs fixing?<input type="text" name="note" maxlength="300"></label>
@@ -7594,16 +7626,49 @@ function certRosterHtml(roster, show) {
   }).join("");
   const body = rows.map((row) => `<tr><th scope="row">${escapeHtml(row.name)} ${row.missing ? `<span class="badge badge-danger">Missing</span>` : ""}</th>
       ${row.cells.map((cell) => `<td data-label="${escapeHtml(cell.label)}"><div>${certBadge(cell.standing, cell.words)}
-        ${cell.record ? `<span class="helper-text">${certDate(cell.record.expiresOn)} ${certViewButton(cell.record, "View")}</span>` : ""}</div></td>`).join("")}</tr>`).join("");
+        ${cell.record ? `<span class="helper-text">${certDate(cell.record.expiresOn)} ${certViewButton(cell.record, "View")}</span>` : ""}</div></td>`).join("")}
+      <td data-label="Other"><div class="cert-others">${(row.other || []).map((c) => `<div>${certBadge(c.standing, c.label)}
+        <span class="helper-text">${certIdNote(c.record)}${certDate(c.record.expiresOn)} ${certViewButton(c.record, "View")}</span></div>`).join("") || `<span class="helper-text">None</span>`}</div></td></tr>`).join("");
   return `<div class="cert-actions" role="group" aria-label="Show">${filters}</div>
-    <p class="helper-text">Missing means no driver license on file for someone who can fill a driving seat (engineer, EMT, officer or MOF), or neither NREMT nor Texas on file for an EMT or paramedic.</p>
-    ${rows.length ? `<table class="cert-table"><thead><tr><th scope="col">Member</th>${rows[0].cells.map((c) => `<th scope="col">${escapeHtml(c.label)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table>`
+    <p class="helper-text">Missing means no driver license on file for someone who can fill a driving seat (engineer, EMT, officer or MOF), or neither NREMT nor Texas on file for an EMT or paramedic. The Other column never closes a seat.</p>
+    ${rows.length ? `<table class="cert-table"><thead><tr><th scope="col">Member</th>${rows[0].cells.map((c) => `<th scope="col">${escapeHtml(c.label)}</th>`).join("")}<th scope="col">Other</th></tr></thead><tbody>${body}</tbody></table>`
       : `<p class="helper-text">Nobody here.</p>`}`;
+}
+
+function certImportHtml() {
+  return `<section class="panel"><details id="cert-import"><summary>Load many at once from a spreadsheet</summary>
+      <p class="helper-text">For dates you already have on a list. No photos needed, and they count right away.</p>
+      <ol class="cert-steps">
+        <li><button type="button" class="cert-link" data-cert-sheet>Download the sheet</button>. It lists the roster and every date already on file.</li>
+        <li>Fill in the dates you have. Blank cells change nothing.</li>
+        <li>Choose the file and preview it. Nothing is saved until you load it.</li>
+      </ol>
+      <form class="cert-form" data-cert-form="import">
+        <label>Filled-in sheet (Excel or CSV)<input type="file" name="file" accept=".xlsx,.csv" required></label>
+        <label class="cert-check"><input type="checkbox" name="includeExpired" value="1"> Also load expired licenses, NREMT and Texas cards. Those members can't be put in the seats that need them.</label>
+        <div class="cert-actions"><button class="button button-secondary" type="submit">Preview</button></div>
+        <div id="cert-import-plan" aria-live="polite"></div>
+      </form></details></section>`;
+}
+
+function certImportPlanHtml(plan, ignoredColumns = []) {
+  const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const line = (item) => `<li><strong>${escapeHtml(item.name)}</strong>${item.label ? ` · ${escapeHtml(item.label)}` : ""}${item.cardId ? ` · ID ${escapeHtml(item.cardId)}` : ""}${item.expiresOn ? ` · ${item.was && item.was !== item.expiresOn ? `${certDate(item.was)} to ` : ""}${certDate(item.expiresOn)}` : ""}${item.note ? `. ${escapeHtml(item.note)}` : ""} <span class="helper-text">Row ${Number(item.row)}</span></li>`;
+  const group = (title, items, open) => items.length ? `<details${open ? " open" : ""}><summary>${title} (${items.length})</summary><ul class="cert-plan">${items.map(line).join("")}</ul></details>` : "";
+  const of = (...actions) => plan.items.filter((item) => actions.includes(item.action));
+  return `<h4>${plan.cards ? `Ready to load ${count(plan.cards, "date")} for ${count(plan.members, "member")}` : "Nothing new to load"}</h4>
+    ${plan.same ? `<p class="helper-text">${count(plan.same, "date")} already on file, no change.</p>` : ""}
+    ${ignoredColumns.length ? `<p class="helper-text">Columns not used: ${escapeHtml(ignoredColumns.join(", "))}</p>` : ""}
+    ${plan.closes.length ? `<p class="cert-sent-back"><strong>These members can't be put in the seats that need the expired card:</strong> ${escapeHtml(plan.closes.join(", "))}</p>` : ""}
+    ${group("Needs fixing in the file, not loaded", of("problem"), true)}
+    ${group("Left out", of("left"), true)}
+    ${group("Will be loaded", of("add", "update"), false)}
+    ${plan.cards ? `<div class="cert-actions"><button class="button button-primary" type="submit" name="confirm" value="${escapeHtml(plan.digest)}">Load ${count(plan.cards, "date")}</button></div>` : ""}`;
 }
 
 function certOfficerHtml(data) {
   const people = data.roster.filter((row) => !row.self);
-  const kinds = data.roster[0]?.cells || [];
+  const kinds = data.kinds || data.roster[0]?.cells || [];
   return `<section class="panel"><h3>Waiting to be checked (${data.waiting.length})</h3>
       ${data.waiting.length ? `<p class="helper-text">Compare the date with the card. Correct it here if it's off, then verify.</p>
         <div class="cert-grid">${data.waiting.map(certWaitingHtml).join("")}</div>` : `<p class="helper-text">Nothing is waiting.</p>`}</section>
@@ -7612,12 +7677,14 @@ function certOfficerHtml(data) {
       <p class="helper-text">Use this when you have the card in front of you. It counts right away.</p>
       <form class="cert-form cert-grid" data-cert-form="entry">
         <label>Member<select name="employeeId" required><option value="">Pick one</option>${people.map((p) => `<option value="${escapeHtml(p.employeeId)}">${escapeHtml(p.name)}</option>`).join("")}</select></label>
-        <label>Card<select name="kind" required>${kinds.map((k) => `<option value="${escapeHtml(k.kind)}">${escapeHtml(k.label)}</option>`).join("")}</select></label>
+        <label>Card<select name="kind" required>${kinds.map((k) => `<option value="${escapeHtml(k.kind)}">${escapeHtml(certKindName(k))}</option>`).join("")}</select></label>
+        ${kinds.some((k) => k.hasId) ? certIdInput("", "Red Card ID (Red Card only)") : ""}
         <label>Level (NREMT and Texas)<select name="level"><option value="">Not needed</option>${certLevelOptions(data.levels)}</select></label>
         <label>Expiration date<input type="date" name="expiresOn" required></label>
         ${certFileInput(kinds.some((k) => k.kind === "driver_license" && !k.photo) ? "Photo or PDF (optional, not for licenses)" : "Photo or PDF (optional)", false)}
         <div class="cert-actions"><button class="button button-primary" type="submit">Save</button></div>
-      </form></details></section>`;
+      </form></details></section>
+    ${certImportHtml()}`;
 }
 
 function renderCertifications() {
@@ -7634,8 +7701,10 @@ function renderCertifications() {
     root.innerHTML = `<section class="panel">${heading}<p class="helper-text" role="status">Loading certifications…</p></section>`;
     return;
   }
+  const mine = data.mine || [];
   root.innerHTML = `<section class="panel">${heading}${data.mine
-      ? `<div class="cert-grid">${data.mine.map((card) => myCertCardHtml(card, data.levels)).join("")}</div>`
+      ? `<div class="cert-grid">${mine.filter((card) => !card.tracked).map((card) => myCertCardHtml(card, data.levels)).join("")}</div>
+        ${myOtherCertsHtml(mine.filter((card) => card.tracked), data.kinds || [])}`
       : `<p class="helper-text">Your account isn't matched to anyone on the roster. Ask IT to check the email on your roster record.</p>`}</section>
     ${data.officer ? certOfficerHtml(data) : ""}`;
 }
@@ -7654,7 +7723,27 @@ async function openCertificationPhoto(id) {
   }
 }
 
+async function downloadCertificationSheet() {
+  try {
+    const url = URL.createObjectURL(await (await certificationRequest("import/")).blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "certifications.xlsx";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
+// A preview belongs to one file and one setting of the box, so changing either clears it.
+function onCertificationChange(event) {
+  if (!event.target.closest('[data-cert-form="import"]')) return;
+  document.getElementById("cert-import-plan").innerHTML = "";
+}
+
 function onCertificationClick(event) {
+  if (event.target.closest("[data-cert-sheet]")) { downloadCertificationSheet(); return; }
   const photo = event.target.closest("[data-cert-photo]");
   if (photo) { openCertificationPhoto(photo.dataset.certPhoto); return; }
   if (event.target.closest("[data-cert-retry]")) { loadCertifications(); return; }
@@ -7678,6 +7767,7 @@ async function onCertificationSubmit(event) {
   const buttons = [...form.querySelectorAll("button")];
   let request;
   let done = "Handed in. It counts once an officer has checked it.";
+  let preview = false;
   if (type === "review") {
     const decision = event.submitter?.value === "reject" ? "reject" : "verify";
     const note = String(fields.get("note") || "").trim();
@@ -7688,6 +7778,11 @@ async function onCertificationSubmit(event) {
     }
     request = [`${form.dataset.certId}/review/`, { method: "POST", body: JSON.stringify({ decision, note, expiresOn: fields.get("expiresOn") }) }];
     done = decision === "verify" ? "Verified." : "Sent back.";
+  } else if (type === "import") {
+    // Only the Load button carries the preview's digest. Enter in the form previews.
+    preview = event.submitter?.name !== "confirm";
+    if (!preview) fields.set("confirm", event.submitter.value);
+    request = ["import/", { method: "POST", body: fields }];
   } else {
     // An empty file field still sends an empty file, which the server would refuse.
     if (!fields.get("photo")?.size) fields.delete("photo");
@@ -7699,6 +7794,12 @@ async function onCertificationSubmit(event) {
   try {
     const data = await (await certificationRequest(...request)).json();
     if (CERTS.user !== user) return;
+    if (preview) {
+      const box = document.getElementById("cert-import-plan");
+      if (box) box.innerHTML = certImportPlanHtml(data.plan, data.ignoredColumns);
+      return;
+    }
+    if (data.loaded) done = `Loaded ${data.loaded.cards} date${data.loaded.cards === 1 ? "" : "s"} for ${data.loaded.members} member${data.loaded.members === 1 ? "" : "s"}.`;
     Object.assign(CERTS, { status: "ready", data, error: "" });
     setCertificationLimits(data.seatLimits);
     renderCertifications();
