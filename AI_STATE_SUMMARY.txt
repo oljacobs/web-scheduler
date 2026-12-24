@@ -3,7 +3,7 @@
 CERTIFICATIONS (2026-12-24): More > Certifications is its own surface (activeSurface "certs", #certs-surface). Data and rules
 are server-side (/api/scheduler/certifications/, scheduler/certifications.py), held in CERTS, never in the saved state.
 render() only calls syncCertifications(); renderCertifications() runs on data changes so forms are not wiped.
-Tracked cards (ACLS, AMLS, PALS, BLS, FPC, TPC, CCP, Red Card with cardId) are record only: no seat rule, no reminders; roster "Other" column.
+Tracked cards (ACLS, AMLS, PALS, BLS, FPC, TPC, CCP, Red Card with cardId) have no seat rule but get the same reminders; roster "Other" column.
 Bulk load: POST import/ previews, then the Load button re-sends the same file with confirm=digest. Changing the file or box clears the preview.
 Link: /#certifications (checklist.d7fr.org/certifications/ forwards here). Tests: tests/certifications.test.js.
 > Read `WEB_SCHEDULER_STATE_MIN.md` first, then the relevant section of
