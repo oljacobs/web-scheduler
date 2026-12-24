@@ -29,6 +29,7 @@ const state = {
   // Server-owned feature switches. Mandatory/forced overtime is off by default
   // until the callback-availability workflow replaces it.
   schedulerFeatures: { mandatoryBackfill: false },
+  certificationLimits: {},   // last good day of each member's cards; from the server, never sent back
   callbackSettings: { horizonDays: 21, updatedAt: null },
   callbackAvailability: [],
   callbackCandidates: [],
@@ -2074,9 +2075,25 @@ function crewFromTemplate(unitId, date) {
     const emp = employeeById(empId);
     if (!emp || emp.status === "archived") return;
     if (crew.some((p) => p.id === emp.id)) return;
+    // Only a card that has ALREADY lapsed empties a pushed seat. Crews go out
+    // months ahead, and a renewal in between is the normal case.
+    if (certSeatBlock(emp, unit, pos.role, todayIso()) && date >= todayIso()) return;
     crew.push({ ...emp, _src: "template", _seat: pos.role });
   });
   return crew;
+}
+
+// "Name (unit)" for each standing-crew member a push leaves out over an expired card.
+function lapsedTemplateMembers(unitDays) {
+  const out = new Set();
+  unitDays.forEach(({ date, unitId }) => {
+    const unit = unitById(unitId);
+    Object.entries(templateFor(unitId, templateKeyForUnit(unit, date))?.seats || {}).forEach(([role, id]) => {
+      const emp = employeeById(id);
+      if (emp && emp.status !== "archived" && certSeatBlock(emp, unit, role, todayIso())) out.add(`${emp.name} (${unit.name})`);
+    });
+  });
+  return [...out];
 }
 
 // Dry run. Returns exactly what a push WOULD do, so the confirm dialog can state
@@ -2135,12 +2152,14 @@ function applyTemplatePush(days = TEMPLATE_PUSH_DEFAULT_DAYS) {
     window.alert(`Nothing to push.\n\n${reason}`);
     return;
   }
+  const lapsed = lapsedTemplateMembers(plan.unitDays);
   const ok = window.confirm(
     `Push standing crews for the next ${days} days?\n\n` +
     `• ${plan.created} unit-days will be filled\n` +
     `• ${plan.replaced} previously pushed unit-days will be refreshed\n` +
     `• ${plan.skippedManual} will be SKIPPED (edited by hand — never overwritten)\n` +
-    `• ${plan.noTemplate} have no template for the platoon on duty\n\n` +
+    `• ${plan.noTemplate} have no template for the platoon on duty\n` +
+    (lapsed.length ? `• Left open because of an expired card: ${lapsed.join(", ")}\n` : "") + "\n" +
     `Spans ${plan.dates} dates. PTO and swaps you have already entered are safe.`
   );
   if (!ok) return;
@@ -4355,6 +4374,13 @@ function attachUnitMoveEvents() {
         return;
       }
 
+      const certBlock = certSeatBlock(employee, unit, select.dataset.seatRole, date);
+      if (certBlock) {
+        certBlockAlert(employee, certBlock);
+        select.value = "";
+        return;
+      }
+
       // The picker may have been rendered for a specific uncovered window (the
       // "OPEN 1200-0800" row). Absent that, a pick means the whole tour.
       const start = select.dataset.start !== undefined && Number.isFinite(Number(select.dataset.start))
@@ -4568,7 +4594,7 @@ function seatMoveTargets(person, unit, date, fromRole) {
     const { seats } = assignPeopleToSeats(target.type, getAssignments(date, target.id), target, date);
     seats.forEach((seat) => {
       if (sameUnit && seat.pos.role === fromRole) return;
-      if (!seatAccepts(seat.pos, emp)) return;
+      if (!seatAccepts(seat.pos, emp) || certSeatBlock(emp, target, seat.pos.role, date)) return;
       if (!seat.gaps.some((g) => g.start <= win.start && g.end >= win.end)) return;
       out.push({ unit: target, pos: seat.pos, window: win, sameUnit });
     });
@@ -4661,6 +4687,7 @@ function boardMoveTargets(src) {
         if (!isFullTour(other, unitTourMinutes(target))) return;
         const them = resolvePerson(other);
         if (!seatAccepts(seat.pos, me) || !seatAccepts(sourcePos, them)) return;
+        if (certSeatBlock(me, target, seat.pos.role, date) || certSeatBlock(them, unit, src.role, date)) return;
         if (target.id !== unit.id && !employeeAvailableForUnit(them, unit, date)) return;
         out.set(key, { action: "swap", unit: target, pos: seat.pos, other,
           window: { start: 0, end: unitTourMinutes(target) } });
@@ -4682,7 +4709,7 @@ function boardMoveTargets(src) {
     if (elsewhere.some((b) => blocksOverlap(b, { start: base, end: base + tour }))) return;
     const { seats } = assignPeopleToSeats(target.type, getAssignments(date, target.id), target, date);
     seats.forEach((seat) => {
-      if (!seatAccepts(seat.pos, employee)) return;
+      if (!seatAccepts(seat.pos, employee) || certSeatBlock(employee, target, seat.pos.role, date)) return;
       if (!seat.gaps.some((g) => g.start <= 0 && g.end >= tour)) return;
       out.set(boardSeatKey(target.id, seat.pos.role), { action: "place", unit: target, pos: seat.pos,
         window: { start: 0, end: tour } });
@@ -4722,7 +4749,7 @@ function performBoardMove(src, target) {
   const who = boardSourceName(src);
   const where = `${target.pos.label} on ${target.unit.name}`;
   if (src.kind === "bench") {
-    const ok = moveDisplacedPerson({ date, employeeId: src.employeeId, fromUnitId: src.fromUnitId || "", toUnitId: target.unit.id });
+    const ok = moveDisplacedPerson({ date, employeeId: src.employeeId, fromUnitId: src.fromUnitId || "", toUnitId: target.unit.id, role: target.pos.role });
     if (!ok) return "";
     updateAssignedPerson(date, target.unit.id, src.employeeId, { _seat: target.pos.role });
     addAudit(`${who} placed in ${where} for ${formatDate(date)}.`, currentUserName());
@@ -5022,7 +5049,7 @@ function openOfficerSeatRemovalDialog({ date, unitId, employeeId, startMinute, r
   const outgoing = blockOf(person, unitTourMinutes(unit));
   const candidates = getAssignments(date, unitId).filter((row) => row.id !== employeeId && !isAbsent(row)
     && row._seat !== role && blocksOverlap(blockOf(row, unitTourMinutes(unit)), outgoing)
-    && seatAccepts(target, resolvePerson(row)));
+    && seatAccepts(target, resolvePerson(row)) && !certSeatBlock(row, unit, role, date));
   const uniqueCandidates = candidates.filter((row, index) => candidates.findIndex((other) => other.id === row.id) === index);
 
   document.getElementById("officer-seat-removal-dialog")?.remove();
@@ -5890,7 +5917,7 @@ function renderCoveragePanel() {
     const rangeLabel = state.coverageStartDate ? `${days} days starting ${formatDate(coverageStart)}` : `next ${days} days`;
     dom["coverage-summary"].textContent = isSupervisor
       ? `${gaps.length} unfilled seat${gaps.length === 1 ? "" : "s"} • ${scope} • ${rangeLabel}.`
-      : `${visible.length} shift${visible.length === 1 ? "" : "s"} you qualify for • ${scope} • ${rangeLabel}.`;
+      : `${visible.length} shift${visible.length === 1 ? "" : "s"} you qualify for • ${scope} • ${rangeLabel}.${ownCertNote(me)}`;
   }
 
   if (!visible.length) {
@@ -6744,6 +6771,7 @@ function renderSupervisorInbox() {
     const accepter = employeeById(t.partnerId);
     const unitName = unitById(t.unitId)?.name || t.unitId;
     const legal = accepter ? tradeCrewIsLegal(t, accepter) : false;
+    const certBlock = certSeatBlock(accepter, unitById(t.unitId), t.role, t.date);
     return `<article class="queue-item">
       <div class="unit-card-header">
         <div>
@@ -6752,6 +6780,7 @@ function renderSupervisorInbox() {
           <p class="helper-text">${formatDate(t.date)} • ${escapeHtml(accepter?.name || "—")}
             covers ${escapeHtml(poster?.name || "—")} • pay stays with ${escapeHtml(poster?.name || "—")}</p>
           ${legal ? "" : '<p class="helper-text" style="color:var(--danger)">Heads up: with this trade, a required seat may not be covered by a qualified member. Approve only if you will cover it.</p>'}
+          ${certBlock ? `<p class="helper-text" style="color:var(--danger)">${escapeHtml(`${accepter.name}: ${certBlock}`)}. Approving puts them in this seat anyway.</p>` : ""}
         </div>
         <span class="button-row">
           <button class="button button-primary button-small" data-approve-trade="${t.id}">Approve</button>
@@ -7072,6 +7101,7 @@ function forceCandidatesForGap(gap) {
       const emp = m.employee;
       if (!emp || emp.status === "archived" || onLightDuty(emp, gap.date)) return false;
       if (eligibleShift && emp.shift !== eligibleShift) return false;  // 72-hour rule
+      if (certSeatBlock(emp, unitById(gap.unitId), gap.role, gap.date)) return false;
       return seatAccepts(pos, emp);                                    // must hold the seat
     })
     .map((m) => ({ ...m, alreadyWorking: assignedEmployeeIdsForDate(gap.date).has(m.employee.id) }));
@@ -7317,7 +7347,8 @@ function overtimePostForGap(unitId, date, role) {
 function eligibleForGap(gap) {
   const booked = assignedEmployeeIdsForDate(gap.date);
   const pos = { cap: gap.cap };
-  return activeEmployees().filter((e) => !booked.has(e.id) && !onLightDuty(e, gap.date) && seatAccepts(pos, e));
+  return activeEmployees().filter((e) => !booked.has(e.id) && !onLightDuty(e, gap.date) && seatAccepts(pos, e)
+    && !certSeatBlock(e, unitById(gap.unitId), gap.role, gap.date));
 }
 
 function canApplyToGap(gap, employeeId) {
@@ -7495,6 +7526,7 @@ async function loadCertifications() {
     const data = await (await certificationRequest("")).json();
     if (CERTS.user !== user) return;
     Object.assign(CERTS, { status: "ready", data, error: "" });
+    setCertificationLimits(data.seatLimits);
   } catch (error) {
     if (CERTS.user !== user) return;
     Object.assign(CERTS, { status: "error", error: error.message });
@@ -7668,6 +7700,7 @@ async function onCertificationSubmit(event) {
     const data = await (await certificationRequest(...request)).json();
     if (CERTS.user !== user) return;
     Object.assign(CERTS, { status: "ready", data, error: "" });
+    setCertificationLimits(data.seatLimits);
     renderCertifications();
     showToast(done, "success");
   } catch (error) {
@@ -7746,6 +7779,11 @@ function awardOvertime(postId, employeeId) {
   }
   if (onLightDuty(employee, post.date)) {
     showToast(`${lightDutyReason(employee, post.date)} They cannot work overtime.`, "error");
+    return;
+  }
+  const certBlock = certSeatBlock(employee, unitById(post.unitId), post.role, post.date);
+  if (certBlock) {
+    showToast(`${employee.name} can't take this seat. ${certBlock}.`, "error");
     return;
   }
 
@@ -8811,6 +8849,42 @@ function lightDutyReason(emp, date) {
   return `${emp.name} is on light duty ${until}${note}.`;
 }
 
+// ─── Expired certifications ──────────────────────────────────────────────────
+// Mirrors seat_needs() and check_new_placements() in the backend's
+// certifications.py, which refuses the save; change both together. Here the rule
+// keeps a member out of the pickers and says why. The server sends the last day
+// each verified card is good. Nothing on file = no limit.
+function setCertificationLimits(limits) {
+  if (limits && typeof limits === "object") state.certificationLimits = limits;
+}
+
+// Which card a seat depends on: "driver", "ems" or "".
+function certSeatNeeds(unit, role) {
+  if (unit?.type === "Medic") return "ems";
+  if (["Driver", "Engineer"].includes(role)) return "driver";
+  return unit?.type === "Special" && /^ENGINEER\d+$/.test(role || "") ? "driver" : "";
+}
+
+// Short reason this member's card closes the seat that day, or "".
+function certSeatBlock(emp, unit, role, date) {
+  const need = certSeatNeeds(unit, role);
+  const last = need && state.certificationLimits?.[emp?.id]?.[need];
+  if (!last || !date || last >= date || date < todayIso()) return "";
+  const card = need === "driver" ? "Driver license" : "NREMT/Texas";
+  return `${card} ${last < todayIso() ? "expired" : "expires"} ${certDate(last)}`;
+}
+
+// For a member's own open-shift list: why some seats are missing from it.
+function ownCertNote(employeeId) {
+  const lapsed = Object.entries(state.certificationLimits?.[employeeId] || {}).filter(([, last]) => last < todayIso());
+  return lapsed.map(([need, last]) => ` Your ${need === "driver" ? "driver license" : "NREMT/Texas certification"} expired ${certDate(last)}, `
+    + `so ${need === "driver" ? "driver" : "ambulance"} seats aren't listed. Hand in the renewed card under More, Certifications.`).join("");
+}
+
+function certBlockAlert(emp, block) {
+  window.alert(`${emp.name} can't take this seat. ${block}.\n\nOnce an officer has checked the renewed card in Certifications, the seat opens up again.`);
+}
+
 // Who may be placed on THIS unit on this date. Light duty takes someone off the
 // rigs, not off the schedule: they remain available for admin positions, which
 // is the entire point of having one.
@@ -8906,6 +8980,11 @@ function seatDropdownOptions(pos, unit, date, window) {
     .filter((e) => employeeAvailableForUnit(e, unit, date))
     .filter((e) => isSpecialAssignment(unit) || !isBookedDuring(date, e.id, win, null, unit))
     .filter((e) => seatAccepts(pos, e));
+  // An expired card is shown, greyed out with the reason, so an officer isn't left
+  // wondering where the name went.
+  const blocked = candidates.map((e) => [e, certSeatBlock(e, unit, pos.role, date)]).filter(([, why]) => why);
+  const blockedIds = new Set(blocked.map(([e]) => e.id));
+  const open = candidates.filter((e) => !blockedIds.has(e.id));
 
   // Grouped by platoon, the on-duty one first — that is who a supervisor is
   // normally choosing from. Cross-platoon (overtime) options stay available but
@@ -8933,7 +9012,7 @@ function seatDropdownOptions(pos, unit, date, window) {
        ...ROTATION_PLATOONS.filter((sh) => sh !== onDuty)];
   const groups = order
     .map((sh) => {
-      const members = candidates.filter((e) => e.shift === sh).sort((a, b) => a.name.localeCompare(b.name));
+      const members = open.filter((e) => e.shift === sh).sort((a, b) => a.name.localeCompare(b.name));
       if (!members.length) return "";
       let label;
       if (sh === PLATOON_ADMIN) label = admin ? "Admin / light duty" : "Admin staff (acting BC)";
@@ -8942,10 +9021,13 @@ function seatDropdownOptions(pos, unit, date, window) {
       return `<optgroup label="${label}">${members.map(optionFor).join("")}</optgroup>`;
     })
     .join("");
-  const unassigned = candidates.filter((e) => !ALL_PLATOONS.includes(e.shift))
+  const unassigned = open.filter((e) => !ALL_PLATOONS.includes(e.shift))
     .sort((a, b) => a.name.localeCompare(b.name));
   return groups + (unassigned.length
     ? `<optgroup label="No platoon assigned">${unassigned.map(optionFor).join("")}</optgroup>`
+    : "") + (blocked.length
+    ? `<optgroup label="Can't be assigned">${blocked.sort(([a], [b]) => a.name.localeCompare(b.name))
+      .map(([e, why]) => `<option value="" disabled>${escapeHtml(e.name)} — ${escapeHtml(why)}</option>`).join("")}</optgroup>`
     : "");
 }
 
@@ -9450,7 +9532,7 @@ function displacedBoardHtml(date) {
 // Move one displaced member onto an in-service unit. Their blocks are carried over
 // (a split-tour member keeps their hours); only the seat pin is dropped, because the
 // seat belonged to the unit they left.
-function moveDisplacedPerson({ date, employeeId, fromUnitId, toUnitId }) {
+function moveDisplacedPerson({ date, employeeId, fromUnitId, toUnitId, role }) {
   const employee = employeeById(employeeId);
   const target = unitById(toUnitId);
   if (!employee || !target) return false;
@@ -9471,12 +9553,20 @@ function moveDisplacedPerson({ date, employeeId, fromUnitId, toUnitId }) {
     window.alert(`${employee.name} is already assigned elsewhere during that time.`);
     return false;
   }
+  const placed = rows.map((row) => { const copy = { ...row }; delete copy._seat; return copy; });
+  // "Place…" names a unit, not a seat, so look at where the board would seat them.
+  const landing = role ? [role] : assignPeopleToSeats(target.type, [...getAssignments(date, toUnitId), ...placed], target, date)
+    .seats.filter((seat) => seat.people.some((p) => p.id === employeeId)).map((seat) => seat.pos.role);
+  const certBlock = (landing.length ? landing : [""]).map((seat) => certSeatBlock(employee, target, seat, date)).find(Boolean);
+  if (certBlock) {
+    certBlockAlert(employee, certBlock);
+    return false;
+  }
   if (!state.assignments[date]) state.assignments[date] = {};
   if (fromUnitId) {
     state.assignments[date][fromUnitId] = (state.assignments[date][fromUnitId] || [])
       .filter((p) => p.id !== employeeId);
   }
-  const placed = rows.map((row) => { const copy = { ...row }; delete copy._seat; return copy; });
   state.assignments[date][toUnitId] = markManual([...getAssignments(date, toUnitId), ...placed]);
   addAudit(`${employee.name} moved ${fromUnitId ? `from ${unitLabel(fromUnitId)} (out of service) ` : "from unassigned "}to ${unitLabel(toUnitId)} on ${formatDate(date)}.`, currentUserName());
   createNotification(`${employee.name} assigned to ${unitLabel(toUnitId)} for ${formatDate(date)}.`, "email", currentUserName());
@@ -9621,6 +9711,8 @@ function seatRowHtml(pos, person, unit, date, isSupervisor, required, labelOverr
       ? `<button class="button button-secondary button-small seat-trade"
           data-trade-person="${person.id}" data-trade-date="${date}" data-trade-unit="${unit.id}" data-trade-start="${blk.start}" data-trade-role="${escapeHtml(pos.role || "")}" title="Record an officer-entered trade for ${escapeHtml(person.name)}">Trade</button>`
       : "";
+    const certBlock = certSeatBlock(person, unit, pos.role, date);
+    const certFlag = certBlock ? `<span class="seat-cert-flag">${escapeHtml(certBlock)}</span>` : "";
     const tradePay = person._paid
       ? `<span class="seat-block">Trade · paid to ${escapeHtml(employeeById(person._paid)?.name || "another member")}</span>`
       : "";
@@ -9641,7 +9733,7 @@ function seatRowHtml(pos, person, unit, date, isSupervisor, required, labelOverr
       : "";
     control = `<div class="seat-person${inlineTimes.includes("seat-times") ? " has-times" : ""}">
         <span class="seat-who"${isSupervisor && pos.role && state.currentView === "day" && !isAdminUnit(unit)
-          ? ` draggable="true" data-drag-seat="${escapeHtml(person.id)}" data-date="${date}" data-unit="${unit.id}" data-start="${blk.start}" data-role="${escapeHtml(pos.role)}" title="Drag to another seat"` : ""}><strong title="${escapeHtml(person.name)}">${escapeHtml(person.name)}</strong> <small class="seat-sub"><span class="seat-sub-text">${escapeHtml(person.title || "—")} · ${person.shift || "?"}</span>${rotationChipHtml(person.id, date)}</small>${hours}${tradePay}</span>
+          ? ` draggable="true" data-drag-seat="${escapeHtml(person.id)}" data-date="${date}" data-unit="${unit.id}" data-start="${blk.start}" data-role="${escapeHtml(pos.role)}" title="Drag to another seat"` : ""}><strong title="${escapeHtml(person.name)}">${escapeHtml(person.name)}</strong> <small class="seat-sub"><span class="seat-sub-text">${escapeHtml(person.title || "—")} · ${person.shift || "?"}</span>${rotationChipHtml(person.id, date)}</small>${hours}${tradePay}${certFlag}</span>
         ${inlineTimes}
         ${isSupervisor ? `<button class="button button-secondary button-small seat-move" data-move-person="${person.id}" data-move-date="${date}" data-move-unit="${unit.id}" data-move-start="${blk.start}" data-move-role="${escapeHtml(pos.role || "")}">Move</button>` : ""}
         ${menu}
@@ -10595,7 +10687,12 @@ async function persistAppState(reason) {
           state.persistence.backend = hasRemotePersistence()
             ? (usesSchedulerApi() ? "api-fallback" : "supabase-fallback")
             : "local-storage";
-          setPersistenceStatus(error?.message || "Saved in browser fallback only", "warning");
+          const refused = error?.code === "certification_expired";
+          if (refused) {
+            showToast(error.message, "error");
+            render();
+          }
+          setPersistenceStatus(error?.message || "Saved in browser fallback only", refused ? "danger" : "warning");
         }
         break;
       }
@@ -10623,6 +10720,8 @@ async function saveRemoteState(payload = serializableState()) {
     if (!response.ok) {
       const error = new Error(responsePayload.detail || `API save failed with status ${response.status}`);
       error.status = response.status;
+      error.code = responsePayload.code;
+      setCertificationLimits(responsePayload.certificationLimits);
       throw error;
     }
     if (Number.isInteger(responsePayload.stateVersion)) state.stateVersion = responsePayload.stateVersion;
@@ -10717,6 +10816,7 @@ function applyPersistedState(data) {
   if (data.schedulerFeatures && typeof data.schedulerFeatures === "object") {
     state.schedulerFeatures = { ...state.schedulerFeatures, ...data.schedulerFeatures };
   }
+  setCertificationLimits(data.certificationLimits);
   state.shiftDebts = Array.isArray(data.shiftDebts) ? data.shiftDebts : [];
   state.employees = Array.isArray(data.employees) ? data.employees : [];
   state.trades = Array.isArray(data.trades) ? data.trades : [];

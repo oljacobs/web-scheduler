@@ -4146,3 +4146,4 @@ button.ec-day:focus-visible { outline: 2px solid var(--accent); outline-offset: 
   .cert-table td > div { text-align: right; }
 }
 #certs-surface .cert-grid, #cert-roster .cert-actions + .helper-text { margin-top: 12px; }
+.seat-cert-flag { display: block; font-size: 0.75rem; font-weight: 700; color: #ffb4b4; }

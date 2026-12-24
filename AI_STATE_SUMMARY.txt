@@ -394,3 +394,8 @@ EVENTS & TRADES CALENDAR (2026-12-12): view "calendar" (button after Month, titl
 OVERTIME REPORT TIME (2026-12-23): DEFAULT_REPORT_TIME ("06:30") is gone. reportTimeFor(unit, hours) = REPORT_LEAD_MINUTES (30) before the first open window, from the unit's tourStartHour: 0800 tour -> "07:30", seat open from 1200 -> "11:30". Set when a post is created and again on every notify; postReportTime(post) is the display fallback. requiredCap joins an any-one-of seat with "|" (Batt ICT = "officer|engineer"); the server splits it in Employee.meets_required_cap(). Tests: tests/overtime-report-time.test.js.
 
 OVERTIME ELIGIBILITY (2026-12-23): eligibleForGap() excludes anyone onLightDuty() that date, and awardOvertime() / forceCandidatesForGap() refuse them. A seat may carry otCap, the overtime-only requirement: MOF is cap ["officer", "mof"] on the board but otCap "mof", so MOF overtime goes only to members marked Medical Officer. coverageGaps() uses otCap || cap. refreshOvertimePost(post, gap) rewrites requiredCap/qualification/reportTime on create and on every send. Server mirror: scheduler/ot_signup.py _blocker.
+
+EXPIRED CARDS CLOSE SEATS (2026-12-24): state.certificationLimits = {employeeId: {driver, ems}} last good day, from the server only
+(members get their own). certSeatBlock(emp, unit, role, date) returns the reason or ""; it guards pickers, moves, swaps, bench,
+overtime and awards, template pushes (already lapsed only) and marks people already seated. Trades only warn. The server refuses the
+save with code "certification_expired". Mirror of scheduler/certifications.py seat_needs(). Tests: tests/certification-seats.test.js.

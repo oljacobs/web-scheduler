@@ -1,5 +1,10 @@
 web-scheduler quick preload (app.js)
 
+EXPIRED CARDS CLOSE SEATS (2026-12-24): state.certificationLimits = {employeeId: {driver, ems}} last good day, from the server only
+(members get their own). certSeatBlock(emp, unit, role, date) returns the reason or ""; it guards pickers, moves, swaps, bench,
+overtime and awards, template pushes (already lapsed only) and marks people already seated. Trades only warn. The server refuses the
+save with code "certification_expired". Mirror of scheduler/certifications.py seat_needs(). Tests: tests/certification-seats.test.js.
+
 CERTIFICATIONS (2026-12-24): More > Certifications is its own surface (activeSurface "certs", #certs-surface). Data and rules
 are server-side (/api/scheduler/certifications/, scheduler/certifications.py), held in CERTS, never in the saved state.
 render() only calls syncCertifications(); renderCertifications() runs on data changes so forms are not wiped.
