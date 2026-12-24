@@ -820,6 +820,10 @@ function directTradesApiUrl(path = "") {
   return `${window.APP_CONFIG.schedulerApiUrl.replace(/\/$/, "")}/api/scheduler/direct-trades/${path}`;
 }
 
+function overtimeSignupApiUrl() {
+  return `${window.APP_CONFIG.schedulerApiUrl.replace(/\/$/, "")}/api/scheduler/overtime/signup/`;
+}
+
 async function refreshTargetedSchedulerState() {
   const remoteState = await loadRemoteState();
   applyPersistedState(remoteState);
@@ -5806,7 +5810,9 @@ function renderCoveragePanel() {
   // Battalion chiefs run one platoon, so default to their own and let them widen
   // it. "mine" is stored rather than the literal letter so the filter follows the
   // signed-in user instead of sticking to whoever looked first.
-  if (state.coverageShift === undefined) state.coverageShift = myShift ? "mine" : "all";
+  // A member looking for overtime starts on every platoon: their own shift's days
+  // are the ones they already work, so "mine" would hide what they can pick up.
+  if (state.coverageShift === undefined) state.coverageShift = isSupervisor && myShift ? "mine" : "all";
   const filter = state.coverageShift;
   const wantShift = filter === "mine"
     ? (ROTATION_PLATOONS.includes(myShift) ? myShift : null)
@@ -5875,17 +5881,21 @@ function renderCoveragePanel() {
       // Force-in only appears once a gap has been announced and nobody took it —
       // it should never be the first move.
       const forceable = mandatoryBackfillEnabled() && isSupervisor && post?.notifiedAt && !posted.length;
+      // Officers pick up overtime too, so they get the same button members do.
+      const signUp = applied
+        ? `<button class="button button-secondary button-small" data-withdraw-post="${post.id}">Withdraw</button>`
+        : canApplyToGap(gap, me)
+          ? `<button class="button ${isSupervisor ? "button-secondary" : "button-primary"} button-small" data-apply-gap="${gap.key}">Sign up</button>`
+          : "";
       const action = isSupervisor
-        ? `<button class="button button-secondary button-small" data-notify-gap="${gap.key}">
+        ? signUp + `<button class="button button-secondary button-small" data-notify-gap="${gap.key}">
              ${post?.notifiedAt ? "Re-send" : "Notify"}
            </button>` +
           (forceable
             ? `<button class="button button-secondary button-small" data-force-gap="${gap.key}"
                  title="Assign from the mandatory backfill list">Force</button>`
             : "")
-        : applied
-          ? `<button class="button button-secondary button-small" data-withdraw-post="${post.id}">Withdraw</button>`
-          : `<button class="button button-primary button-small" data-apply-gap="${gap.key}">Sign up</button>`;
+        : signUp;
 
       return `<article class="queue-item coverage-item">
         <div class="unit-card-header">
@@ -6829,8 +6839,52 @@ function findEmployeeByIdentifier(token) {
   );
 }
 
-function previewMandatoryImport(text) {
-  const rows = parseCsv(text);
+// Excel shows 2026-10-01 as 10/1/2026 and writes it that way when it saves a CSV,
+// so take US month/day/year as well as the template's own form. A real calendar
+// date only: 2/30 is refused rather than rolled into March.
+function mandatoryDateIso(value) {
+  const text = String(value ?? "").trim();
+  const iso = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  const us = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4}|\d{2})$/);
+  if (!iso && !us) return "";
+  const [y, m, d] = iso ? iso.slice(1).map(Number) : [Number(us[3]), Number(us[1]), Number(us[2])];
+  const year = y < 100 ? 2000 + y : y;
+  const check = new Date(Date.UTC(year, m - 1, d));
+  if (check.getUTCMonth() !== m - 1 || check.getUTCDate() !== d) return "";
+  return `${year}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
+// The completed sheet as an Excel workbook. Dates are read as Excel's day number,
+// never as a JavaScript Date, so no timezone can move a pick to the day before.
+function parseMandatoryWorkbook(arrayBuffer) {
+  if (!window.XLSX) throw new Error("Excel library not loaded. Refresh the page and try again.");
+  const { read, utils, SSF } = window.XLSX;
+  const workbook = read(new Uint8Array(arrayBuffer), { type: "array" });
+  const date1904 = Boolean(workbook.Workbook?.WBProps?.date1904);
+  for (const name of workbook.SheetNames) {
+    // blankrows keeps the error messages' row numbers equal to Excel's.
+    const cells = utils.sheet_to_json(workbook.Sheets[name], { header: 1, defval: "", blankrows: true, range: 0 });
+    const headers = (cells[0] || []).map(normalizeHeader);
+    if (!headers.includes("date") || !headers.includes("employeeemailorbadge")) continue;
+    return cells.slice(1).map((row) => {
+      const entry = {};
+      headers.forEach((header, index) => {
+        if (!header) return;
+        let value = row[index] ?? "";
+        if (header === "date" && typeof value === "number") {
+          const { y, m, d } = SSF.parse_date_code(value, { date1904 });
+          value = `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+        }
+        entry[header] = String(value).trim();
+      });
+      return entry;
+    });
+  }
+  throw new Error("No sheet in this file has the date and employeeEmailOrBadge columns from the download.");
+}
+
+function previewMandatoryImport(input) {
+  const rows = Array.isArray(input) ? input : parseCsv(input);
   const errors = [];
   const warnings = [];
   const validRows = [];
@@ -6839,12 +6893,11 @@ function previewMandatoryImport(text) {
 
   rows.forEach((row, index) => {
     const line = index + 2;
-    const date = (row.date || "").trim();
     const token = (row.employeeemailorbadge || row.employee || "").trim();
-    if (!date && !token) return;                       // untouched template row
-    if (!token) return;                                // date with nobody picked yet
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      errors.push({ message: `Row ${line}: date must be YYYY-MM-DD (got "${date}").` });
+    if (!token) return;                                // nobody picked yet
+    const date = mandatoryDateIso(row.date);
+    if (!date) {
+      errors.push({ message: `Row ${line}: "${escapeHtml(row.date || "")}" is not a date. Use 10/1/2026 or 2026-10-01.` });
       return;
     }
     const expectedOnDuty = getShiftForDate(date);
@@ -6865,7 +6918,7 @@ function previewMandatoryImport(text) {
     seenDesignations.add(designationKey);
     const emp = findEmployeeByIdentifier(token);
     if (!emp) {
-      errors.push({ message: `Row ${line}: no employee matches "${token}".` });
+      errors.push({ message: `Row ${line}: no employee matches "${escapeHtml(token)}".` });
       return;
     }
     if (emp.status === "archived") {
@@ -6873,7 +6926,10 @@ function previewMandatoryImport(text) {
     }
     const key = `${emp.id}|${date}`;
     if (seen.has(key)) {
-      errors.push({ message: `Row ${line}: ${emp.name} listed twice for ${date}.` });
+      // Nobody can be both first and second call. Keep the first and say so, rather
+      // than hold back a whole year's list over one date.
+      warnings.push({ message: `Row ${line}: ${emp.name} is already on ${formatDate(date)} in another row, so ` +
+        `the ${designation} spot stays empty. Pick someone else for it and upload again.` });
       return;
     }
     seen.add(key);
@@ -6918,6 +6974,14 @@ function applyMandatoryImport() {
   if (!Array.isArray(state.mandatoryBackfill)) state.mandatoryBackfill = [];
   let added = 0;
   let updated = 0;
+  // A spot the sheet fills now belongs to the person in the sheet. Without this a
+  // corrected sheet left the old pick beside the new one. Empty spots change nothing.
+  const listed = new Set(preview.validRows.map((row) => `${row.employeeId}|${row.date}`));
+  const filled = new Set(preview.validRows.map((row) => `${row.date}|${row.order}`));
+  const before = state.mandatoryBackfill.length;
+  state.mandatoryBackfill = state.mandatoryBackfill.filter((m) =>
+    listed.has(`${m.employeeId}|${m.date}`) || !filled.has(`${m.date}|${m.order || 1}`));
+  const replaced = before - state.mandatoryBackfill.length;
   preview.validRows.forEach((row) => {
     const existing = state.mandatoryBackfill.find(
       (m) => m.employeeId === row.employeeId && m.date === row.date
@@ -6926,11 +6990,11 @@ function applyMandatoryImport() {
     else { state.mandatoryBackfill.push(row); added += 1; }
   });
   state.mandatoryImportPreview = null;
-  addAudit(`Mandatory backfill import applied: ${added} added, ${updated} updated.`, currentUserName());
+  addAudit(`Mandatory backfill import applied: ${added} added, ${updated} updated, ${replaced} replaced.`, currentUserName());
   dom["mandatory-import-file"].value = "";
   render();
   persistAppState("Mandatory backfill imported");
-  showToast(`Mandatory list updated — ${added} added, ${updated} updated.`, "success");
+  showToast(`Mandatory list updated: ${added} added, ${updated} updated${replaced ? `, ${replaced} old pick(s) replaced` : ""}.`, "success");
 }
 
 // FORCE-IN: the only path that may notify people who are already on duty, and
@@ -7026,11 +7090,23 @@ async function handleMandatoryPreview() {
   }
   const file = dom["mandatory-import-file"].files[0];
   if (!file) {
-    dom["mandatory-import-message"].textContent = "Choose the completed CSV first.";
+    dom["mandatory-import-message"].textContent = "Choose the completed sheet first.";
     return;
   }
-  const text = await file.text();
-  const preview = previewMandatoryImport(text);
+  let preview;
+  try {
+    preview = previewMandatoryImport(/\.xls[xm]?$/i.test(file.name)
+      ? parseMandatoryWorkbook(await file.arrayBuffer())
+      : await file.text());
+    if (!preview.rows.length || (!preview.validRows.length && !preview.errors.length)) {
+      throw new Error("No names were found in this file, so there is nothing to import.");
+    }
+  } catch (error) {
+    state.mandatoryImportPreview = null;
+    dom["mandatory-import-message"].textContent = error.message || "Could not read this file.";
+    renderMandatoryImportPreview();
+    return;
+  }
   state.mandatoryImportPreview = { ...preview, type: "mandatory" };
   const { errors, warnings, validRows } = preview;
   dom["mandatory-import-message"].textContent = errors.length
@@ -7289,12 +7365,33 @@ function notifyGapSilently(gap) {
   return post;
 }
 
+// One seat, one member. The whole-schedule save is officers only, so a sign-up sent
+// that way was refused by the server while the screen said it had gone through.
+async function saveOvertimeSignup(seat, action) {
+  const response = await fetch(overtimeSignupApiUrl(), {
+    method: "POST", headers: await schedulerApiHeaders(), body: JSON.stringify({ ...seat, action }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.detail || "Could not save your sign-up. Try again.");
+  await refreshTargetedSchedulerState();
+}
+
 // Employee self-service. Works whether or not the gap has been announced.
-function applyForGap(gapKeyStr, gaps) {
+async function applyForGap(gapKeyStr, gaps) {
   const gap = gaps.find((g) => g.key === gapKeyStr);
   if (!gap || !state.currentUserId) return;
   if (!canApplyToGap(gap, state.currentUserId)) {
     showToast("You are not eligible for this shift.", "error");
+    return;
+  }
+  if (usesSchedulerApi()) {
+    try {
+      await saveOvertimeSignup({ unitId: gap.unitId, date: gap.date, role: gap.role,
+        reportTime: reportTimeFor(unitById(gap.unitId), gap.hours) }, "apply");
+      showToast("You're on the list. A Shift Officer picks who gets the shift.", "success");
+    } catch (error) {
+      showToast(error.message || "Could not save your sign-up. Try again.", "error");
+    }
     return;
   }
   const post = ensureOvertimePost(gap, "requested");
@@ -7306,11 +7403,20 @@ function applyForGap(gapKeyStr, gaps) {
   showToast("Application submitted.", "success");
 }
 
-function withdrawFromGap(postId) {
+async function withdrawFromGap(postId) {
   const post = (state.overtimePosts || []).find((p) => p.id === postId);
   if (!post || !state.currentUserId) return;
   if (post.status === "awarded") {
     showToast("This shift has already been awarded.", "error");
+    return;
+  }
+  if (usesSchedulerApi()) {
+    try {
+      await saveOvertimeSignup({ unitId: post.unitId, date: post.date, role: post.role }, "withdraw");
+      showToast("You're off the list.", "success");
+    } catch (error) {
+      showToast(error.message || "Could not take you off the list. Try again.", "error");
+    }
     return;
   }
   post.applicants = (post.applicants || []).filter((id) => id !== state.currentUserId);

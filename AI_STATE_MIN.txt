@@ -1,5 +1,14 @@
 web-scheduler quick preload (app.js)
 
+OVERTIME SIGN-UP (2026-12-24): applyForGap/withdrawFromGap POST one seat to /api/scheduler/overtime/signup/ (server:
+scheduler/overtime_seats.py) and refresh. Never persistAppState: that save is officers only. Officers see Sign up beside
+Notify when qualified. Members' Coverage starts on "all". If UNIT_POSITION_REQUIREMENTS changes, change SEAT_CAPS there.
+tests/overtime-signup.test.js.
+
+MANDATORY IMPORT (2026-12-24): takes .xlsx (parseMandatoryWorkbook) or CSV, dates as ISO or M/D/YYYY. The same person in
+both spots is a warning (first kept). A filled spot replaces the old pick; an empty one changes nothing.
+tests/mandatory-import.test.js.
+
 SIGN-IN LOST (2026-12-19): with MSAL + schedulerApiScopes set, schedulerApiHeaders() never sends a bare request;
 a failed silent renewal throws authExpired and shows #signin-lost-banner ("Sign in again" -> acquireTokenPopup, then
 resend saveWaitingForSignIn or refresh). loadRemoteStateAfterAuth() returns true/false and setAuthFromToken runs only
