@@ -247,6 +247,10 @@ IMPORTANT TOP-LEVEL CONSTANTS
 AUTH FLOW (Entra ID / MSAL)
 - initMsal(): initializes MSAL; surfaces load/config errors to dom["auth-message"] instead of failing silently
   - silent token acquisition is in a nested try/catch so init errors are not swallowed
+- SIGN-IN WAIT (2026-12-24): signInBusy is true while a remembered sign-in is being restored and the
+  schedule loads. renderAccessGate() then shows "Loading the schedule..." and hides the Sign in button;
+  it used to show Sign in for the whole load, which read as a sign-out on every refresh.
+  setAuthMessage() writes the reason to #auth-message and the visible #access-gate-detail.
 - handleMsalLogin(): loginPopup (redirectUri = origin + "/blank.html") → acquireTokenSilent → setAuthFromToken → render
   - Uses blank.html as popup redirect target — avoids re-running the full app inside the popup
   - If msalInstance is null, shows toast + error text instead of silently returning

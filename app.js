@@ -200,7 +200,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
 function cacheDom() {
   const ids = [
-    "ms-sign-in-btn", "sign-out-btn", "auth-message", "auth-role-badge",
+    "ms-sign-in-btn", "sign-out-btn", "auth-message", "access-gate-title", "access-gate-detail", "auth-role-badge",
     "auth-signed-out", "auth-signed-in", "auth-user-name", "auth-user-title", "auth-user-initials",
     "date-input",
     "prev-btn", "today-btn", "next-btn", "schedule-status", "publish-btn", "summary-grid", "alert-strip",
@@ -660,8 +660,8 @@ async function loadRemoteStateAfterAuth() {
     } else {
       console.error("Post-sign-in load failed", error);
       setPersistenceStatus("Server unavailable — try refreshing", "warning");
-      if (!state.isAuthenticated && dom["auth-message"]) {
-        dom["auth-message"].textContent = "Couldn't load the schedule from the server. Sign in to try again.";
+      if (!state.isAuthenticated) {
+        setAuthMessage("You're still signed in, but the server did not send the schedule. Refresh the page to try again.");
       }
     }
   } finally {
@@ -4317,12 +4317,11 @@ function renderPermissionStates() {
   dom["roster-sort"].disabled = supervisorLocked;
 
   dom.mainContent.classList.toggle("is-locked", !state.isAuthenticated);
-  dom.accessGate.classList.toggle("hidden", state.isAuthenticated);
   // On mobile: show sidebar (login) above main content when signed out, below when signed in
   dom.appShell.classList.toggle("is-authenticated", state.isAuthenticated);
 
   // Auth panel — toggle signed-in / signed-out views
-  dom["auth-signed-out"].classList.toggle("hidden", state.isAuthenticated);
+  renderAccessGate();
   dom["auth-signed-in"].classList.toggle("hidden", !state.isAuthenticated);
   dom["sign-out-btn"].hidden = !state.isAuthenticated;
   // Signed out, Sign in is the one gold button; Tools has nothing to show yet.
@@ -5638,15 +5637,47 @@ function attachCalendarNavEvents() {
 
 // ─── Microsoft Entra ID (MSAL) Auth ─────────────────────────────────────────
 
+// True from the moment a remembered sign-in is found (or the popup closes) until
+// the board is up. The schedule takes seconds to arrive, and showing "Sign in"
+// for that whole wait made every refresh look like a sign-out: people clicked it
+// and started the slow load over again.
+let signInBusy = false;
+
+function setSignInBusy(busy) {
+  signInBusy = busy;
+  renderAccessGate();
+}
+
+// The reason a sign-in did not finish, for screen readers and on the gate itself.
+function setAuthMessage(text) {
+  if (dom["auth-message"]) dom["auth-message"].textContent = text;
+  if (!signInBusy && dom["access-gate-detail"]) dom["access-gate-detail"].textContent = text;
+}
+
+function renderAccessGate() {
+  const waiting = !state.isAuthenticated && Boolean(signInBusy || state.isLoadingRemote);
+  dom.accessGate?.classList.toggle("hidden", state.isAuthenticated);
+  // No Sign in button while already signing in.
+  dom["auth-signed-out"]?.classList.toggle("hidden", state.isAuthenticated || waiting);
+  if (dom["access-gate-title"]) {
+    dom["access-gate-title"].textContent = waiting ? "Loading the schedule…" : "Sign in to view and manage the schedule";
+  }
+  if (dom["access-gate-detail"]) {
+    dom["access-gate-detail"].textContent = waiting
+      ? "You're signed in. This can take a few seconds."
+      : (dom["auth-message"]?.textContent || "");
+  }
+}
+
 async function initMsal() {
   if (!window.msal) {
     console.error("MSAL: library did not load — check network/CSP for alcdn.msauth.net");
-    dom["auth-message"].textContent = "Sign-in unavailable — please refresh the page.";
+    setAuthMessage("Sign-in unavailable — please refresh the page.");
     return;
   }
   if (!window.APP_CONFIG?.msalConfig) {
     console.error("MSAL: APP_CONFIG.msalConfig is missing");
-    dom["auth-message"].textContent = "Sign-in unavailable — configuration error.";
+    setAuthMessage("Sign-in unavailable — configuration error.");
     return;
   }
   try {
@@ -5655,8 +5686,11 @@ async function initMsal() {
     // Attempt silent re-login from a cached session
     const accounts = msalInstance.getAllAccounts();
     if (accounts.length > 0) {
+      setSignInBusy(true);
+      let haveToken = false;
       try {
         const tokenResponse = await msalInstance.acquireTokenSilent({ scopes: GRAPH_SCOPES, account: accounts[0] });
+        haveToken = true;
         // Pull the real schedule from the API before syncing identity, so the
         // signed-in user is matched against the actual roster.
         // If it did not load, stay on the sign-in screen with the reason, rather
@@ -5664,26 +5698,34 @@ async function initMsal() {
         if (await loadRemoteStateAfterAuth()) {
           await setAuthFromToken(tokenResponse.accessToken, accounts[0]);
         }
-        render();
       } catch (silentErr) {
-        // No cached session — user must sign in manually; not an error
-        console.info("MSAL: no valid cached session, interactive sign-in required.");
+        if (haveToken) {
+          // Signed in fine; something after that failed (usually the profile read).
+          console.error("Sign-in could not finish", silentErr);
+          setAuthMessage("Sign-in could not finish. Refresh the page to try again.");
+        } else {
+          console.info("MSAL: quiet sign-in failed, interactive sign-in required.", silentErr?.errorCode || silentErr);
+          setAuthMessage("Your sign-in expired. Sign in again to load the schedule.");
+        }
+      } finally {
+        setSignInBusy(false);
       }
+      render();
     }
   } catch (err) {
     console.error("MSAL init failed:", err.errorCode || err.message, err);
-    dom["auth-message"].textContent = "Sign-in unavailable — please refresh the page.";
+    setAuthMessage("Sign-in unavailable — please refresh the page.");
     msalInstance = null; // ensure null so button gives feedback below
   }
 }
 
 async function handleMsalLogin() {
   if (!msalInstance) {
-    dom["auth-message"].textContent = "Sign-in unavailable — please refresh the page.";
+    setAuthMessage("Sign-in unavailable — please refresh the page.");
     showToast("Microsoft sign-in is not ready. Try refreshing.", "error");
     return;
   }
-  dom["auth-message"].textContent = "Opening Microsoft sign-in…";
+  setAuthMessage("Opening Microsoft sign-in…");
   try {
     // Use blank.html as the popup redirect target — avoids re-running the full
     // app inside the popup, which can cause MSAL to fail silently.
@@ -5692,6 +5734,7 @@ async function handleMsalLogin() {
       scopes: GRAPH_SCOPES,
       redirectUri: popupRedirectUri,
     });
+    setSignInBusy(true);
     const tokenResponse = await msalInstance.acquireTokenSilent({
       scopes: GRAPH_SCOPES,
       account: loginResponse.account,
@@ -5711,12 +5754,14 @@ async function handleMsalLogin() {
     if (!usesSchedulerApi()) persistAppState("User signed in");
   } catch (err) {
     if (err.errorCode === "user_cancelled" || err.message?.includes("user_cancelled")) {
-      dom["auth-message"].textContent = "Sign-in cancelled.";
+      setAuthMessage("Sign-in cancelled.");
     } else {
       console.error("MSAL login error:", err.errorCode || err.message, err);
-      dom["auth-message"].textContent = "Sign-in failed — please try again.";
+      setAuthMessage("Sign-in failed — please try again.");
       showToast(`Microsoft sign-in failed: ${err.errorCode || err.message}`, "error");
     }
+  } finally {
+    setSignInBusy(false);
   }
 }
 
@@ -5729,6 +5774,7 @@ function handleMsalSignOut() {
   state.currentUserEntraId = null;
   state.currentRole = "employee";
   state.loginRole = "employee";
+  setAuthMessage("Sign in with your D7FR Microsoft account.");
   render();
   if (msalInstance) {
     const accounts = msalInstance.getAllAccounts();
@@ -10495,8 +10541,8 @@ function markSchedulerSignInLost() {
   if (!schedulerAuthLost) console.warn("Scheduler sign-in lost; asking the person to sign in again.");
   schedulerAuthLost = true;
   setPersistenceStatus("Signed out. Sign in again to load or save the schedule.", "danger");
-  if (!state.isAuthenticated && dom["auth-message"]) {
-    dom["auth-message"].textContent = "Your sign-in expired. Sign in again to load the schedule.";
+  if (!state.isAuthenticated) {
+    setAuthMessage("Your sign-in expired. Sign in again to load the schedule.");
   }
   renderSignInLostBanner();
 }
