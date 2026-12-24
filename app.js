@@ -7596,7 +7596,7 @@ function certRosterHtml(roster, show) {
       ${row.cells.map((cell) => `<td data-label="${escapeHtml(cell.label)}"><div>${certBadge(cell.standing, cell.words)}
         ${cell.record ? `<span class="helper-text">${certDate(cell.record.expiresOn)} ${certViewButton(cell.record, "View")}</span>` : ""}</div></td>`).join("")}</tr>`).join("");
   return `<div class="cert-actions" role="group" aria-label="Show">${filters}</div>
-    <p class="helper-text">Missing means a driver/engineer with no license on file, or an EMT or paramedic with neither NREMT nor Texas on file.</p>
+    <p class="helper-text">Missing means no driver license on file for someone who can fill a driving seat (engineer, EMT, officer or MOF), or neither NREMT nor Texas on file for an EMT or paramedic.</p>
     ${rows.length ? `<table class="cert-table"><thead><tr><th scope="col">Member</th>${rows[0].cells.map((c) => `<th scope="col">${escapeHtml(c.label)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table>`
       : `<p class="helper-text">Nobody here.</p>`}`;
 }
@@ -8858,27 +8858,29 @@ function setCertificationLimits(limits) {
   if (limits && typeof limits === "object") state.certificationLimits = limits;
 }
 
-// Which card a seat depends on: "driver", "ems" or "".
+// Which cards a seat depends on, out of "driver" and "ems".
+const CERT_LICENSE_SEATS = ["Medic|EMT", "Batt|ICT", "MOF|MOF"];
 function certSeatNeeds(unit, role) {
-  if (unit?.type === "Medic") return "ems";
-  if (["Driver", "Engineer"].includes(role)) return "driver";
-  return unit?.type === "Special" && /^ENGINEER\d+$/.test(role || "") ? "driver" : "";
+  const needs = [];
+  if (["Driver", "Engineer"].includes(role) || CERT_LICENSE_SEATS.includes(`${unit?.type}|${role}`)
+    || (unit?.type === "Special" && /^ENGINEER\d+$/.test(role || ""))) needs.push("driver");
+  if (unit?.type === "Medic") needs.push("ems");
+  return needs;
 }
 
 // Short reason this member's card closes the seat that day, or "".
 function certSeatBlock(emp, unit, role, date) {
-  const need = certSeatNeeds(unit, role);
-  const last = need && state.certificationLimits?.[emp?.id]?.[need];
-  if (!last || !date || last >= date || date < todayIso()) return "";
-  const card = need === "driver" ? "Driver license" : "NREMT/Texas";
-  return `${card} ${last < todayIso() ? "expired" : "expires"} ${certDate(last)}`;
+  if (!date || date < todayIso()) return "";
+  const limits = state.certificationLimits?.[emp?.id] || {};
+  return certSeatNeeds(unit, role).filter((need) => limits[need] && limits[need] < date).map((need) =>
+    `${need === "driver" ? "Driver license" : "NREMT/Texas"} ${limits[need] < todayIso() ? "expired" : "expires"} ${certDate(limits[need])}`).join(" · ");
 }
 
 // For a member's own open-shift list: why some seats are missing from it.
 function ownCertNote(employeeId) {
   const lapsed = Object.entries(state.certificationLimits?.[employeeId] || {}).filter(([, last]) => last < todayIso());
   return lapsed.map(([need, last]) => ` Your ${need === "driver" ? "driver license" : "NREMT/Texas certification"} expired ${certDate(last)}, `
-    + `so ${need === "driver" ? "driver" : "ambulance"} seats aren't listed. Hand in the renewed card under More, Certifications.`).join("");
+    + `so seats that need ${need === "driver" ? "a license" : "it"} aren't listed. Hand in the renewed card under More, Certifications.`).join("");
 }
 
 function certBlockAlert(emp, block) {

@@ -47,11 +47,14 @@ test("which seats a card closes", () => {
   const run = setup();
   const why = (u, role, date = "day") => run(`certSeatBlock(employeeById("EXP"), ${u}, "${role}", ${date})`);
   assert.match(why("unit", "Engineer"), /^Driver license expired /);
-  assert.match(why("medic", "EMT"), /^NREMT\/Texas expired /);
+  assert.match(why("medic", "EMTP"), /^NREMT\/Texas expired /);
+  assert.match(why("medic", "EMT"), /^Driver license expired .* · NREMT\/Texas expired /);
+  assert.match(why('{ type: "Batt" }', "ICT"), /^Driver license/);
+  assert.match(why('{ type: "MOF" }', "MOF"), /^Driver license/);
   assert.match(why('{ type: "Brush" }', "Driver"), /Driver license/);
   assert.match(why('{ type: "Special" }', "ENGINEER2"), /Driver license/);
   assert.equal(why("unit", "FF1"), "");
-  assert.equal(why('{ type: "Batt" }', "ICT"), "");
+  assert.equal(why('{ type: "Batt" }', "BC"), "");
   assert.equal(why("unit", "Engineer", "past"), "");       // correcting an old day
   assert.equal(run(`certSeatBlock({ id: "NOBODY" }, unit, "Engineer", day)`), "");
 });
@@ -104,7 +107,7 @@ test("overtime lists and awards leave them out", () => {
   run(`state.overtimePosts = [{ id: "P", unitId: "E", date: day, role: "Engineer", status: "open", applicants: ["EXP"] }]; awardOvertime("P", "EXP")`);
   assert.equal(run(`state.overtimePosts[0].status`), "open");
   assert.match(run(`toasts[0]`), /Driver license expired/);
-  assert.match(run(`ownCertNote("EXP")`), /driver seats aren't listed.*ambulance seats aren't listed/);
+  assert.match(run(`ownCertNote("EXP")`), /need a license aren't listed.*need it aren't listed/);
   assert.equal(run(`ownCertNote("OK")`), "");
 });
 
