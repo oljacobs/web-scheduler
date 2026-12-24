@@ -140,3 +140,24 @@ test("partial blocks count their hours on the board", () => {
   `);
   assert.equal(JSON.parse(run(`JSON.stringify(rotationBoardHours("P2", "2026-12-17"))`)).medic, 5);
 });
+
+test("only M115/M115B count as medic on the board; M116 counts on neither side", () => {
+  const run = setup();
+  run(`
+    state.rotationBalance = Object.assign(${DATA}, { medicUnitCodes: ["M115", "M115B"] });
+    state.units = [
+      { id: "M115B", name: "Medic 115B", type: "Medic", printCategoryEffective: "medical", scheduleClass: "operations" },
+      { id: "M116", name: "Medic 116", type: "Medic", printCategoryEffective: "medical", scheduleClass: "operations" },
+      { id: "E116", name: "Engine 116", type: "Engine", printCategoryEffective: "suppression", scheduleClass: "operations" },
+    ];
+    state.assignments = {
+      "2026-12-17": { M115B: [{ id: "P2" }] },
+      "2026-12-18": { M116: [{ id: "P2" }] },
+      "2026-12-19": { E116: [{ id: "P2" }] },
+    };
+  `);
+  const hours = JSON.parse(run(`JSON.stringify(rotationBoardHours("P2", "2026-12-19"))`));
+  assert.deepEqual(hours, { medic: 24, other: 24 });
+  assert.equal(run(`rotationSide({ id: "M116", name: "Medic 116", type: "Medic" }, { })`), "skip");
+  assert.equal(run(`rotationSide({ id: "X1", name: "M115", type: "Medic" }, { })`), "medic");
+});

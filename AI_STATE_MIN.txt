@@ -36,7 +36,7 @@ counts (A/B/C paramedics, not ranked officers; ride-up officers stay in), medic 
 stations, worked hours. state.rotationBalance = current FY, loaded un-awaited after sign-in (loadRotationBalance) for
 rotationChipHtml(person.id) on seat cards, rotationOptionSuffix on template seat options, and renderRotationSelf() in
 renderEmployeeUpcoming. Tab: loadRotationReport/renderRotationReport (shift filter client-side), row click ->
-loadRotationDetail. Bands: balanced 40-60, drifting 30-70, else out_of_balance; rated from the first worked hour of the FY (no minimum); 0h = no_hours (no chip). Chip is on Day view seat cards (seatRowHtml), inside the rank line (small.seat-sub); split rows get .seat-person.has-times so times wrap to a second line.
+loadRotationDetail. Bands: balanced 40-60, drifting 30-70, else out_of_balance; rated from the first worked hour of the FY (no minimum); 0h = no_hours (no chip). Chip is on Day view seat cards (seatRowHtml), inside the rank line (small.seat-sub); split rows get .seat-person.has-times so times wrap to a second line. 2026-12-24: medic side = medicUnitCodes from server (default M115,M115B) via rotationSide(); other medics (M116) are "skip"; rank engineers are excluded server-side.
 Tests: tests/rotation-balance.test.js.
 
 CALENDAR REDESIGN (2026-12-16, design review option A + C; the user chose A over B so each day's items show
